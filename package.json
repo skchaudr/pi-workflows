@@ -75,6 +75,7 @@
     "acpx": "0.22.0",
     "better-sqlite3": "^13.0.2",
     "jiti": "^2.7.0",
+    "psychoscript": "^0.4.0",
     "tsx": "^4.23.13"
   },
   "devDependencies": {

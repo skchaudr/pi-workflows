@@ -60,3 +60,32 @@ export {
   type PlanApprovalStop,
   type ResolvedPlanApprovalPolicy,
 } from "./plan-approval.workflow.js";
+export {
+  browserCheckpointChoices,
+  browserScriptWorkflow,
+  createBrowserScriptWorkflow,
+  extractGateReply,
+  normalizeBrowserScriptInput,
+  validateSubmittedBrowserScript,
+  type BrowserScriptInput,
+  type CreateBrowserWorkflowOptions,
+} from "./browser-script.workflow.js";
+export {
+  DEFAULT_ALLOWED_HOSTS,
+  MAX_INSPECT_ALL_ITEMS,
+  MAX_SNAPSHOT_TEXT_CHARS,
+  assertAllowedUrl,
+  createCdpBrowserDriver,
+  executeBrowserSegment,
+  validatePsychoscriptSource,
+  type BrowserDriver,
+  type CdpDriverOptions,
+  type CheckpointPromptData,
+  type ClickResult,
+  type ElementInspection,
+  type ElementStyles,
+  type ElementSummary,
+  type GateReply,
+  type SegmentExecutionOutcome,
+  type SegmentExecutionRequest,
+} from "./browser-runtime.js";

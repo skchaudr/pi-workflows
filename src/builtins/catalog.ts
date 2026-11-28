@@ -2,6 +2,7 @@ import { BuiltinWorkflowCatalog } from "../workflows/catalog.js";
 import autodocWorkflow from "./autodoc.workflow.js";
 import autoimplementWorkflow from "./autoimplement.workflow.js";
 import autoplanWorkflow from "./autoplan.workflow.js";
+import browserScriptWorkflow from "./browser-script.workflow.js";
 import changeVerificationWorkflow from "./change-verification.workflow.js";
 import monitorWorkflow from "./monitor.workflow.js";
 import plainSummaryWorkflow from "./plain-summary.workflow.js";
@@ -17,6 +18,7 @@ export const builtinWorkflowCatalog = new BuiltinWorkflowCatalog([
   { id: "autoimplement", revision: "14", definition: autoimplementWorkflow },
   { id: "plan-approval", revision: "4", definition: planApprovalWorkflow },
   { id: "sanity-check", revision: "6", definition: sanityCheckWorkflow },
+  { id: "browser-script", revision: "1", definition: browserScriptWorkflow },
   {
     id: "change-verification",
     revision: "2",
