@@ -478,11 +478,23 @@ export async function createCdpBrowserDriver(
 
   let pageTarget: { id: string; webSocketDebuggerUrl: string } | undefined;
   if (createdTargetOnSharedBrowser) {
-    const res = await fetch(`${cdpHttpUrl}/json/new?about:blank`, { method: "PUT" });
-    if (!res.ok) {
-      throw new Error(`Failed to open isolated tab on ${cdpHttpUrl}: HTTP ${res.status}`);
+    const res = await fetch(`${cdpHttpUrl}/json/new?about:blank`, { method: "PUT" }).catch(
+      () => null,
+    );
+    if (res?.ok) {
+      pageTarget = (await res.json()) as { id: string; webSocketDebuggerUrl: string };
+    } else {
+      // Browsers like terminal-browser manage tabs externally and reject /json/new;
+      // attach to the most recently opened page target without closing it on exit.
+      createdTargetOnSharedBrowser = false;
+      const list = (await (await fetch(`${cdpHttpUrl}/json/list`)).json()) as Array<{
+        id: string;
+        type: string;
+        webSocketDebuggerUrl: string;
+      }>;
+      const pages = list.filter((entry) => entry.type === "page" && entry.webSocketDebuggerUrl);
+      pageTarget = pages.at(-1);
     }
-    pageTarget = (await res.json()) as { id: string; webSocketDebuggerUrl: string };
   } else {
     const list = (await (await fetch(`${cdpHttpUrl}/json/list`)).json()) as Array<{
       id: string;
@@ -562,11 +574,16 @@ export async function createCdpBrowserDriver(
       await send("Page.navigate", { url });
       const deadline = Date.now() + 15_000;
       while (Date.now() < deadline) {
-        const ready = await evalJson<boolean>(`document.readyState === "complete"`);
+        const ready = await evalJson<boolean>(`(() => {
+          if (document.readyState !== "complete") return false;
+          const mainOrBody = document.querySelector("main") ?? document.body;
+          const textLen = (mainOrBody?.innerText ?? "").trim().length;
+          return textLen > 20 || location.href === "about:blank";
+        })()`);
         if (ready) break;
-        await new Promise((r) => setTimeout(r, 150));
+        await new Promise((r) => setTimeout(r, 250));
       }
-      await new Promise((r) => setTimeout(r, 250));
+      await new Promise((r) => setTimeout(r, 600));
       return await evalJson<{ url: string; title: string }>(
         `({ url: location.href, title: document.title })`,
       );
