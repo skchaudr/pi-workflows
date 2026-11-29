@@ -21,10 +21,21 @@ So agy needs what `a00f254` did for Claude: the step sets the harness, instead o
 - **live** Tool names in the 2026-11-29 event streams: `run_command`, `read_file`, `update_steps`.
 - **code** acpx's built-in `antigravity` agent launches `agy_acp_server.par`, not `agy acp`. `createAgentRegistry({ overrides })` takes a custom argv.
 
-## The agy agent step (design, agreed 2026-11-29)
+## Probe result (live, 2026-11-29 15:50)
 
-1. **pi-workflows owns agy's settings.** The step launches `agy acp --sandbox --app-data-dir pi-workflows-agy`, a data folder pi-workflows writes. Its `settings.json` sets `toolPermission: "strict"`, allows reading the step's `cwd` and `mcp(workflow/workflow)`, and denies the internet and files outside the `cwd`. Anything else asks, and the step's acpx denies it. The operator's own agy settings are never read or changed.
-2. **Tool-call cap.** A new agent-step option, `maxToolCalls`. The executor counts `tool_call` events as they stream. At the cap it cancels the turn and sends one last turn asking for the submission; a tool call other than `workflow` on that turn fails the step.
-3. **Live activity.** Steps already stream activity through `onActivity`; agy runs are watched in the run view in a visible terminal tab.
+One Flash prompt (`skills/parallel-slices/examples/agent-turn-colour/1-scouts/agy-probe/`), agy started with `--app-data-dir pi-workflows-agy`, whose `settings.json` set `toolPermission: "strict"` and `permission.allow: ["read_file(<checkout>)"]`. The client denied every request.
 
-Not yet verified: whether `strict` makes agy send a permission request for `run_command` (so acpx can deny it), and whether reads inside the `cwd` still work without asking. One small Flash prompt settles both.
+- **Every tool call asks under `strict`, reads included.** The `read_file` of `Cargo.toml` inside the checkout arrived as `session/request_permission`, despite the allow rule. After the denial the call failed and nothing ran.
+- **The request names the call before it runs:** `toolCall.name` (`read_file`), `kind` (`read`), `rawInput` (`Path`, `StartLine`, `EndLine`), `locations[].path`; options `allow` (`allow_once`) and `deny` (`reject_once`).
+- **Not every tool asks.** `update_steps` (agy's own plan list) ran without a request.
+- **After one denial Flash ended its turn** (`end_turn`, no text) without trying the shell command or the write. No `probe.txt` was created.
+- **code** acpx 0.22.0 takes an `onPermissionRequest` handler for the runtime and for each turn (`AcpPermissionRequest`: `raw` request, `inferredKind`), answered with `allow_once`, `reject_once` or a selected option.
+
+## The agy agent step (design, revised after the probe)
+
+1. **pi-workflows owns agy's settings.** The step launches `agy acp --sandbox --app-data-dir pi-workflows-agy` with `toolPermission: "strict"`, so every tool call reaches the step as a permission request. The operator's own agy settings are never read or changed.
+2. **The step decides each call before it runs.** The executor's `onPermissionRequest` allows a call only when its `toolCall.name` is in the step's `allowedTools` (agy names, e.g. `read_file`, `grep_search`, `list_dir`), every path in `locations` is inside the step's `cwd`, and the step has allowed fewer than `maxToolCalls` calls. Everything else is rejected, the workflow tool always allowed. This is a limit enforced before execution, not a count after the fact.
+3. **At the cap** further calls are rejected; when the turn ends the existing reminder turn asks for the submission.
+4. **Live activity** streams through `onActivity` as for Claude steps, including each allowed and rejected call.
+
+Open: how agy asks for the MCP `workflow` tool under `strict`, and whether `grep_search` and `list_dir` carry `locations`. Prompts must tell the agent that a rejected call is final and to continue or submit, since Flash stopped after its first rejection.
