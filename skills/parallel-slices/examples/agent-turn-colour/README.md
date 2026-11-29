@@ -32,3 +32,7 @@ The coordinator's review found two gaps. Both are facts the writer could not see
 Everything else checked out in review: the hash and its worked example (`ship` 4, `deploy` 5), the helper names in `bundle.rs`, and the join through `RowExtra`. The implementer (Neon) returned 7 edits, all matching once; it landed in grok-build `ef18bbdf`.
 
 The scouts in stage 1 exist to close those two gaps and nothing else.
+
+## Stage 1: scouts as workflow steps
+
+The scouts run on agy as pi-workflows agent steps, with agy's settings and a tool-call cap set by the step. Why that is needed and how the step is set up: [`docs/AGY_HARNESS.md`](../../../../docs/AGY_HARNESS.md).
