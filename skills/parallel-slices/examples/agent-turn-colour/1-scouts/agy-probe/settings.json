@@ -1,0 +1,9 @@
+{
+  "toolPermission": "strict",
+  "enableTerminalSandbox": true,
+  "nonWorkspaceFileAccessPolicy": "deny",
+  "internetAccessPolicy": "deny",
+  "permission": {
+    "allow": ["read_file(/Volumes/Mini-SSD/offload/repos/grok-build/.worktrees/scout-base)"]
+  }
+}
