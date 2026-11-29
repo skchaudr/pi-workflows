@@ -1,12 +1,34 @@
 ---
 name: parallel-slices
-description: Plan, dispatch, integrate, and refine parallel text-only code generation with focused context and explicit file interfaces. Use when the user wants a batch of independent code-generation slices, or to repeat or improve a previous slice-generation run. Workers return text, not autonomous tool-using agents.
+description: Plan, dispatch, integrate, and refine parallel text-only code generation with focused context and explicit file interfaces. Use when the user wants a batch of independent code-generation slices, or to repeat or improve a previous slice-generation run. Also propose it yourself, before writing the code or dispatching tool-using agents, when the work ahead is new files of a few hundred lines or more whose interfaces you can already state. Workers return text, not autonomous tool-using agents.
 compatibility: Requires an authorized model endpoint and a task-local dispatch script for generation; no particular model or Pi extension is required.
 ---
 
 # Parallel slices
 
 You coordinate: prepare contracts, send independent text-only requests, then review and integrate the returned files. The generation model does not browse, run commands, or edit the repository. This is a working method, not a built-in executable workflow. Do not invent a `workflow start` call for it. Loaded inside an active workflow step, complete that step within its contract; do not start a nested workflow or acquire additional authority.
+
+## When to reach for it
+
+Propose slices before you start writing, or before you brief a subagent, when the work is mostly new files whose public names, inputs and outputs you can write down now. The user should not have to ask; in past sessions the most repeated complaint about this workflow is that nobody proposed it and the work went to the lead's own edits or to tool-using subagents.
+
+| Who writes the code | Code lines per hour | Cost per code line |
+| :--- | ---: | ---: |
+| The lead session, in its own edits | 162 | $0.07 |
+| Tool-using subagents | 1,634 | $0.01 |
+| One slice batch, wiring included | about 20,700 | under $0.001 for the generation |
+
+Measured on eight long Claude Code sessions and one nine-slice batch; [what the sessions show](references/session-findings.md) has the sources and the limits of these numbers. The lead pays for its whole conversation on every call, so its own edits are the dearest way to produce a new file.
+
+Stay with hand edits for wiring, registration and fixes of some tens of lines, and for work already nearly done. Where the line falls between the two is a judgement; say which you chose and why in one line.
+
+## Keep it light
+
+- You and the user design the slices. Do not hand the design to another agent that has to read the context again.
+- One review pass, then send. No rounds of verdicts, no consensus between reviewers.
+- A return is a draft; no batch has ever come back perfect. A defect in a return is integration work or a follow-up slice, not a reason to hold the batch.
+- A prompt carries only what the user's code and setup need. An edge case you know from elsewhere is a guess (one prompt handled tmux, which the user does not run); leave it out or ask.
+- When the reading is enough to write the contracts, stop reading and write them.
 
 ## Cost rules
 
@@ -19,7 +41,7 @@ Every cheap run followed these. Breaking one is the user's decision, raised befo
 5. **Estimate from real returns.** `--expect-out` is the ledger's returned size for comparable slices plus a thinking allowance. Rates come live from OpenRouter's model list and the engine prints them with the time; pass `--rates IN,OUT` only to override them or for another endpoint.
 6. **Compare before sending.** `--baseline` is the ledger's cost per slice. Show the user the dry run's per-slice multiples and batch total, and name the causes of any multiple above 2x: price, input, thinking, output size. The engine refuses to send above 2x; pass `--accept-multiple` only with the number the user approved.
 7. **Pilot when the setup changes.** If the model, runner, context policy or thinking level differs from the baseline, send one slice first. Read its usage (tokens in, out, reasoning, cost, finish reason) before sending the rest.
-8. **Record the bill.** Save each return's provider usage as `<id>.usage.json`. After review, add the run to the ledger. A run on a subscription (`slices acp` through `agy`) has no dollar bill: its cost is the share of the weekly and five-hour limits it used. `slices acp` reads both limits before each slice and after it and saves them in the usage file; `slices quota --run <output dir>` gives the whole run's share, which goes in the ledger's Cost column. Slices sent together share one window, so a single slice's figure includes its neighbours' use. For agy work outside the runner, save `slices quota --json` before it and run `slices quota --since <that file>` after.
+8. **Record the bill.** Save each return's provider usage as `<id>.usage.json`. After review, add the run to the ledger, with three times in its Outcome cell: minutes preparing (first read to send), generating (send to last return) and wiring (last return to seen working). Preparation has never been measured, and it is the part of the cost the ledger cannot show yet. A run on a subscription (`slices acp` through `agy`) has no dollar bill: its cost is the share of the weekly and five-hour limits it used. `slices acp` reads both limits before each slice and after it and saves them in the usage file; `slices quota --run <output dir>` gives the whole run's share, which goes in the ledger's Cost column. Slices sent together share one window, so a single slice's figure includes its neighbours' use. For agy work outside the runner, save `slices quota --json` before it and run `slices quota --since <that file>` after.
 
 A risk you list stays in your recommendation until it is refuted on its own merits. When the user challenges one reason, answer that one; the others stand unless you show they are wrong.
 
@@ -58,7 +80,7 @@ Read every dry-run prompt in `<tasks>_out/_prompts/`, not just the sizes. Run th
 
 1. Account for every slice: returned, failed, cut off, or skipped. "Returned" means text arrived, not that it compiles.
 2. Check public interfaces, reuse of existing types, dependency rules and requested tests. Repair small mechanical problems yourself; send a focused correction only when it helps. Do not regenerate accepted files because another slice failed.
-3. Integrate through one coordinator: register modules, connect state and events, adapt real call sites.
+3. Integrate through one coordinator: register modules, connect state and events, adapt real call sites. This is where the time goes: in the one timed batch, 3.7 minutes generated 9,767 lines and 24.6 minutes wired them, and half of the commits that wired slice code hit a failed check first. When a hand repair would cost about what a better slice costs, send the better slice.
 4. Run the repository's real format, compile, lint and test commands, with the new modules registered so their tests compile.
 5. Validate behavior in the running product. For a keyboard UI check Tab **and Shift+Tab**, focus-specific keys, both directions, wrap or clamp, empty states, Enter and Esc, modifiers, modal priority and global shortcuts. Report what was not exercised.
 6. Turn a real gap into a narrow follow-up slice with updated contracts and dispatch only that slice within existing authorization; ask if it changes model, spending or scope.
