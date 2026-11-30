@@ -37,7 +37,7 @@ async function tasksFile(context: string): Promise<string> {
     file,
     [
       `REPOS = {"r": ${JSON.stringify(dir)}}`,
-      `TASKS = [{"custom_id": "a", "prompt": "Write x.", "output_files": ["r:x.ts"], "context_files": [${JSON.stringify(context)}]}]`,
+      `TASKS = [{"custom_id": "a", "prompt": "Write x.\\n=== FILE: x.ts ===", "output_files": ["r:x.ts"], "context_files": [${JSON.stringify(context)}]}]`,
     ].join("\n"),
   );
   return file;
@@ -99,7 +99,7 @@ describe("parallel-slices engine", () => {
       "test/model\neffort low · max out 64,000 · $2 in / $10 out per M · --rates",
     );
     expect(result.stdout).toMatch(/slice\s+context\s+in\s+out\s+est\s+× base/);
-    expect(result.stdout).toMatch(/\n {2}a\s+1 file {2}1 KB\s+414\s+15\.0k\s+\$0\.15\s+0\.9×/);
+    expect(result.stdout).toMatch(/\n {2}a\s+1 file {2}1 KB\s+418\s+15\.0k\s+\$0\.15\s+0\.9×/);
     expect(result.stdout).toMatch(/\n {4}big\.ts#L1-100 {3}1\.5 KB/);
     expect(result.stdout).toMatch(/1 slice\s+1 file {2}1 KB .*baseline \$0\.17/);
     expect(result.stdout).toContain("Dry run · prompts in ");
@@ -154,6 +154,83 @@ describe("parallel-slices engine", () => {
     expect(await exited).toBe(130);
     expect(stdout).toContain("Cancelled · nothing sent");
     await expect(fs.stat(path.join(dir, "tasks_out", "_returns"))).rejects.toThrow();
+  });
+
+  it("check passes a sound tasks file and reports every problem in a bad one", async () => {
+    const ok = run(["check", await tasksFile("r:big.ts#L1-100")]);
+    expect(ok.status).toBe(0);
+    expect(ok.stdout).toContain("1 slice ok");
+
+    const file = path.join(dir, "bad.py");
+    await fs.writeFile(
+      file,
+      [
+        `REPOS = {"r": ${JSON.stringify(dir)}}`,
+        `TASKS = [`,
+        `  {"custom_id": "a", "prompt": "Write x.", "output_files": ["r:x.ts"]},`,
+        `  {"custom_id": "b", "prompt": "=== FILE: x.ts ===", "output_files": ["r:x.ts"]},`,
+        `  {"custom_id": "b", "prompt": "Write y.", "output_files": ["r:y.ts#L1-2"]},`,
+        `]`,
+      ].join("\n"),
+    );
+    const bad = run(["check", file]);
+    expect(bad.status).toBe(1);
+    expect(bad.stderr).toContain("a: the prompt never asks for the line `=== FILE: x.ts ===`");
+    expect(bad.stderr).toContain("b: r:x.ts is also owned by a; one owner per file");
+    expect(bad.stderr).toContain("b: custom_id used twice");
+    expect(bad.stderr).toContain("must not carry a line range");
+  });
+
+  it("check refuses a context entry over the cap", async () => {
+    const result = run(["check", await tasksFile("r:big.ts")]);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("over the 32,768-byte context cap");
+  });
+
+  describe("--rex", () => {
+    async function fakeRex(sessions: string[]): Promise<{ bin: string; log: string }> {
+      const bin = path.join(dir, "bin");
+      const log = path.join(dir, "rex.log");
+      await fs.mkdir(bin);
+      const list = JSON.stringify({ sessions: sessions.map((label) => ({ label })) });
+      await fs.writeFile(
+        path.join(bin, "rex"),
+        `#!/bin/sh\necho "$@" >> ${JSON.stringify(log)}\n[ "$1" = ls ] && echo '${list}'\nexit 0\n`,
+        { mode: 0o755 },
+      );
+      return { bin, log };
+    }
+
+    function runRex(bin: string, extra: string[]) {
+      return spawnSync(
+        "python3",
+        [engine, "acp", path.join(dir, "tasks.py"), "--only", "a", "--rex", ...extra],
+        {
+          encoding: "utf8",
+          env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, SLICES_STATE_DIR: stateDir },
+        },
+      );
+    }
+
+    it("puts the pane in the named session even when other sessions exist", async () => {
+      await tasksFile("r:big.ts#L1-10");
+      const { bin, log } = await fakeRex(["one", "two", "slices"]);
+      const result = runRex(bin, []);
+      expect(result.status).toBe(0);
+      const calls = (await fs.readFile(log, "utf8")).trim().split("\n");
+      expect(calls.some((c) => c.startsWith("new "))).toBe(false);
+      expect(calls.at(-1)).toMatch(/^run -s slices --keep-open --label slice-a -- /);
+    });
+
+    it("creates the session first when it does not exist yet", async () => {
+      await tasksFile("r:big.ts#L1-10");
+      const { bin, log } = await fakeRex(["one", "two"]);
+      const result = runRex(bin, ["--rex-session", "mine"]);
+      expect(result.status).toBe(0);
+      const calls = (await fs.readFile(log, "utf8")).trim().split("\n");
+      expect(calls).toContain("new mine --keep-open");
+      expect(calls.at(-1)).toMatch(/^run -s mine --keep-open --label slice-a -- /);
+    });
   });
 
   it("prints the ledger table aligned", () => {

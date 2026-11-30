@@ -43,6 +43,7 @@ FILE_RE = re.compile(
 
 USAGE = """usage: slices <command> ...
 
+  check TASKS.py      validate a tasks file (shape, one owner per file, return marker, context cap); sends nothing
   acp TASKS.py ...    dry-render ACP packets or send selected slices concurrently via acpx -> agy acp (Neon medium)
   send TASKS.py ...   dry run or send a batch: cost screen, 30 s countdown, run record
   show TASKS.py ...   the cost screen only; sends nothing, writes nothing
@@ -69,7 +70,44 @@ def load_tasks(path: Path):
     tasks = getattr(mod, "TASKS", None)
     if not repos or not tasks:
         fail(f"{path} must define REPOS and TASKS")
+    problems = task_problems(repos, tasks)
+    if problems:
+        fail(f"{path} has {len(problems)} problem(s):\n  " + "\n  ".join(problems))
     return repos, tasks, getattr(mod, "SYSTEM", DEFAULT_SYSTEM)
+
+
+def task_problems(repos, tasks) -> list:
+    """What would otherwise surface only after a paid return: a shape the engine cannot parse or a file with two owners."""
+    problems, seen_ids, owners = [], set(), {}
+    for i, t in enumerate(tasks):
+        cid = t.get("custom_id") if isinstance(t, dict) else None
+        if not cid or not isinstance(t.get("prompt"), str) or not t["prompt"].strip():
+            problems.append(f"task {i}: needs a custom_id and a non-empty prompt")
+            continue
+        if cid in seen_ids:
+            problems.append(f"{cid}: custom_id used twice")
+        seen_ids.add(cid)
+        outputs = t.get("output_files")
+        if not outputs:
+            problems.append(f"{cid}: output_files is empty")
+            continue
+        for e in outputs:
+            m = ENTRY_RE.match(e)
+            if not m or m["label"] not in repos:
+                problems.append(f"{cid}: bad output entry {e!r}: expected <repo label>:<path> with a label from REPOS")
+                continue
+            if m["a"]:
+                problems.append(f"{cid}: output entry {e!r} must not carry a line range")
+            if e in owners and owners[e] != cid:
+                problems.append(f"{cid}: {e} is also owned by {owners[e]}; one owner per file")
+            owners.setdefault(e, cid)
+            marker = f"=== FILE: {m['rel']} ==="
+            if marker not in t["prompt"]:
+                problems.append(
+                    f"{cid}: the prompt never asks for the line `{marker}` followed by one code fence; "
+                    "without it the return parses as missing"
+                )
+    return problems
 
 
 def locate(repos, entry: str):
@@ -950,6 +988,7 @@ def build_acp_parser():
         help="launch each selected slice in its own named Rex pane with --keep-open",
     )
     ap.add_argument("--rex-label", help="override the Rex pane label (default: slice-<id>)")
+    ap.add_argument("--rex-session", default="slices", help="Rex session that holds the panes, created if missing (default: slices)")
     ap.add_argument(
         "--replay-events",
         type=Path,
@@ -1206,6 +1245,22 @@ def process_acp_event_stream(
     }
 
 
+def rex_ensure_session(name: str) -> None:
+    """Rex refuses `rex run` when several sessions exist and none is named, so slice panes get their own session."""
+    res = subprocess.run(["rex", "ls", "--json"], text=True, capture_output=True)
+    if res.returncode != 0:
+        fail(f"rex ls failed (exit {res.returncode}): {res.stderr.strip() or res.stdout.strip()}")
+    try:
+        labels = [x.get("label") for x in json.loads(res.stdout).get("sessions", [])]
+    except (ValueError, AttributeError):
+        fail(f"rex ls --json gave unreadable output: {res.stdout[:200]!r}")
+    if name in labels:
+        return
+    res = subprocess.run(["rex", "new", name, "--keep-open"], text=True, capture_output=True)
+    if res.returncode != 0:
+        fail(f"rex new {name} failed (exit {res.returncode}): {res.stderr.strip() or res.stdout.strip()}")
+
+
 def cmd_acp(argv):
     args = build_acp_parser().parse_args(argv)
     sys.stdout.reconfigure(line_buffering=True)
@@ -1218,6 +1273,9 @@ def cmd_acp(argv):
     if not tasks:
         fail(f"--only matched nothing; ids: {', '.join(t['custom_id'] for t in all_tasks)}")
 
+    if args.rex and not args.dry_run and not args.replay_events:
+        rex_ensure_session(args.rex_session)
+
     if len(tasks) > 1 and not args.dry_run:
         def launch(task):
             cid = task["custom_id"]
@@ -1225,7 +1283,7 @@ def cmd_acp(argv):
                    "--only", cid, "--output", str(out), "--model", args.model,
                    "--thought-level", args.thought_level, "--agent", args.agent, "--timeout", str(args.timeout)]
             if args.rex:
-                cmd.append("--rex")
+                cmd.extend(["--rex", "--rex-session", args.rex_session])
                 if args.rex_label:
                     cmd.extend(["--rex-label", f"{args.rex_label}-{cid}"])
             if args.replay_events:
@@ -1282,13 +1340,13 @@ def cmd_acp(argv):
         ]
         if args.output:
             inner.extend(["--output", str(out)])
-        rex_cmd = ["rex", "run", "--keep-open", "--label", label, "--", *inner]
+        rex_cmd = ["rex", "run", "-s", args.rex_session, "--keep-open", "--label", label, "--", *inner]
         res = subprocess.run(rex_cmd, text=True, capture_output=True)
         if res.returncode != 0:
             fail(f"rex run failed (exit {res.returncode}): {res.stderr.strip() or res.stdout.strip()}")
         print(
             paint("Launched Rex pane", "bold", "green")
-            + dim(f" · label={label} · {res.stdout.strip()}")
+            + dim(f" · session={args.rex_session} · label={label} · {res.stdout.strip()}")
         )
         return 0
 
@@ -1514,7 +1572,18 @@ def cmd_acp(argv):
         return 1
 
 
-COMMANDS = {"acp": cmd_acp, "quota": cmd_quota,"send": cmd_send, "show": cmd_show, "runs": cmd_runs, "status": cmd_status, "ledger": cmd_ledger}
+def cmd_check(argv):
+    ap = argparse.ArgumentParser(prog="slices check", description="Validate a tasks file without rendering, sending or writing anything.")
+    ap.add_argument("tasks", type=Path)
+    args = ap.parse_args(argv)
+    repos, tasks, _ = load_tasks(args.tasks.resolve())
+    for t in tasks:
+        context_parts(repos, t)
+    print(f"{args.tasks}: {plural(len(tasks), 'slice')} ok (shape, one owner per file, FILE marker, context excerpts)")
+    return 0
+
+
+COMMANDS = {"check": cmd_check, "acp": cmd_acp, "quota": cmd_quota,"send": cmd_send, "show": cmd_show, "runs": cmd_runs, "status": cmd_status, "ledger": cmd_ledger}
 
 
 def main(argv=None):
