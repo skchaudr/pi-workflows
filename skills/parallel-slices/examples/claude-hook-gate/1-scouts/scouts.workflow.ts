@@ -55,7 +55,7 @@ const SHAPES = [
   "",
   "Question: for a command hook (a shell command configured in settings), what does Claude send it and what may it print back, on PreToolUse and on Stop?",
   "",
-  "Needed: the input fields for each of the two events; the output that refuses a tool call with a reason the model reads; the output that makes the model carry on after it stops, with the reason it is given. Cite the type definitions.",
+  "Needed: the input fields for each of the two events; the output that refuses a tool call with a reason the model reads; the output that makes the model carry on after it stops, with the reason it is given; and whether a PreToolUse hook's ask or deny still applies when the session's permission mode is bypassPermissions. Cite the type definitions.",
   "",
   RULES,
 ].join("\n");

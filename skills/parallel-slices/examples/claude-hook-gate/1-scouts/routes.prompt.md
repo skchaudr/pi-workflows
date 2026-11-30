@@ -18,13 +18,13 @@ This step permits only these tools: ["read_file","view_file","grep_search","list
 This step allows at most 12 tool calls, the workflow tool not counted. A call past that number, to a tool not listed, or on a path outside the working folder is rejected before it runs. A rejected call comes back with the reason and the number of calls left: read it, carry on with what is allowed, and submit what you have when the calls run out.
 
 ---
-Workflow step contract (workflow: claude-hook-gate-scouts, step: routes, attempt: 75a5a32b-83a4-409e-a97f-162b845a7ceb)
+Workflow step contract (workflow: claude-hook-gate-scouts, step: routes, attempt: b4b23bbe-2e55-4a7c-9cb7-4964ea53c76a)
 
 While this step is active, you may publish non-completing updates with:
-{"action": "update", "requestId": "request-222600613112da45d43a5d01ad07a444dd8b49c9083b683fb47310360f312004", "update": {"type": "...", "key": "...", "data": {...}}}
+{"action": "update", "requestId": "request-9712feea595c884c7ce120a8318a3e24294aac03b759f3399ae8cc128ef63c95", "update": {"type": "...", "key": "...", "data": {...}}}
 This step is your work now. Nothing else will start it, so do not sleep or poll for another step.
 Complete this step by calling the `workflow` tool exactly once with:
-{"action": "submit", "requestId": "request-222600613112da45d43a5d01ad07a444dd8b49c9083b683fb47310360f312004", "output": <your result>}
+{"action": "submit", "requestId": "request-9712feea595c884c7ce120a8318a3e24294aac03b759f3399ae8cc128ef63c95", "output": <your result>}
 Expected output: { "routes": [{ "route": "short name", "how": "what the client does", "facts": [{ "path": "path inside this folder", "line": 123, "text": "the exact line" }] }], "settingSources": { "value": "what the session loads", "facts": [{ "path": "path inside this folder", "line": 123, "text": "the exact line" }] }, "unfinished": ["what you could not check"], "debrief": { "calls": [{ "call": "what you ran", "why": "reason", "result": "what it returned, or nothing found" }], "noticed": ["found but not asked for"], "cut": ["what you would skip next time"] } }
 The step is complete only after the workflow tool accepts the output.
 If the tool reports a validation error, correct the output and call it again.
