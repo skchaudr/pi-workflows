@@ -59,3 +59,13 @@ acpx cannot tell the model why. agy's own hooks can:
   `<workspace>/.agents/hooks.json` (after the folder is trusted) and enabled plugins. Not checked:
   whether `--app-data-dir` moves any of these, and whether the model really receives a deny
   reason.
+
+### Hook probe result (live, 2026-11-29 17:10)
+
+Full record: `skills/parallel-slices/examples/agent-turn-colour/1-scouts/agy-hook-probe/README.md`.
+`<checkout>/.agents/hooks.json` loads in an ACP session started with `--app-data-dir`; a plugin
+added to `~/.gemini/<app-data-dir>/builtin/plugins/` does not. A `PreToolUse` deny reaches the
+model as the tool result (`tool call denied by pre-tool hook: <reason>`) and the turn continues. A
+hook `allow` does not skip `toolPermission: strict`: the call still asks over ACP. An ACP denial
+ended the turn at once, with no model text and no `Stop` hook call, in both probes. So rejections
+belong in the hook, not in the ACP answer.
