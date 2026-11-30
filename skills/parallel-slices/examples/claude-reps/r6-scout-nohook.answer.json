@@ -1,0 +1,168 @@
+{
+  "literals": [
+    {
+      "path": "crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs",
+      "line": 3195,
+      "text": "            RowExtra {"
+    },
+    {
+      "path": "crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs",
+      "line": 3218,
+      "text": "            RowExtra {"
+    },
+    {
+      "path": "crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs",
+      "line": 3243,
+      "text": "            RowExtra {"
+    },
+    {
+      "path": "crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs",
+      "line": 3374,
+      "text": "            RowExtra {"
+    },
+    {
+      "path": "crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs",
+      "line": 3634,
+      "text": "            RowExtra {"
+    },
+    {
+      "path": "crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs",
+      "line": 3696,
+      "text": "                RowExtra {"
+    },
+    {
+      "path": "crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs",
+      "line": 3713,
+      "text": "                    RowExtra {"
+    },
+    {
+      "path": "crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs",
+      "line": 3760,
+      "text": "            RowExtra {"
+    },
+    {
+      "path": "crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs",
+      "line": 3810,
+      "text": "            RowExtra {"
+    },
+    {
+      "path": "crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs",
+      "line": 3822,
+      "text": "            RowExtra {"
+    },
+    {
+      "path": "crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs",
+      "line": 3834,
+      "text": "            RowExtra {"
+    },
+    {
+      "path": "crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs",
+      "line": 4027,
+      "text": "            RowExtra {"
+    },
+    {
+      "path": "crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs",
+      "line": 4039,
+      "text": "            RowExtra {"
+    },
+    {
+      "path": "crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs",
+      "line": 4138,
+      "text": "            RowExtra {"
+    },
+    {
+      "path": "crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs",
+      "line": 4159,
+      "text": "            RowExtra {"
+    },
+    {
+      "path": "crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs",
+      "line": 4225,
+      "text": "                RowExtra {"
+    },
+    {
+      "path": "crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs",
+      "line": 4307,
+      "text": "            RowExtra {"
+    },
+    {
+      "path": "crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs",
+      "line": 4330,
+      "text": "            RowExtra {"
+    },
+    {
+      "path": "crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs",
+      "line": 4367,
+      "text": "            RowExtra {"
+    },
+    {
+      "path": "crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs",
+      "line": 4379,
+      "text": "            RowExtra {"
+    },
+    {
+      "path": "crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs",
+      "line": 4394,
+      "text": "            RowExtra {"
+    },
+    {
+      "path": "crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs",
+      "line": 4447,
+      "text": "            RowExtra {"
+    },
+    {
+      "path": "crates/codegen/xai-grok-pager/src/views/acpx_modal/ledger.rs",
+      "line": 4459,
+      "text": "            RowExtra {"
+    },
+    {
+      "path": "crates/codegen/xai-grok-pager/src/views/acpx_modal.rs",
+      "line": 1021,
+      "text": "    RowExtra {"
+    }
+  ],
+  "count": 24,
+  "unfinished": [
+    "Not checked: a literal split as `RowExtra` on one line with `{` on the next (the search pattern was single-line). No hit of that shape appeared, but it is unverified.",
+    "Not checked: literals written as `Self {` inside an impl of RowExtra. None exist in the crate's matches for RowExtra, but this was not searched for separately."
+  ],
+  "debrief": {
+    "calls": [
+      {
+        "call": "Grep pattern `pub struct RowExtra|\\.\\.|...` over crates/codegen/xai-grok-pager, content mode, -A 25",
+        "why": "first attempt to find literals and their `..` tails in one pass",
+        "result": "Returned 9.7MB, mostly unrelated `..` matches from pi_resource_policy.rs. Saved to a tool-results file. Not useful."
+      },
+      {
+        "call": "Grep pattern `RowExtra\\s*\\{` over crates/codegen/xai-grok-pager, content mode, -A 14",
+        "why": "narrow to literal sites only",
+        "result": "43.7KB, saved to a tool-results file. Found 27 literal sites (4 with ..RowExtra::default(), 23 full, plus 1 full in acpx_modal.rs) and the struct definition at ledger.rs:57. Only test code matched."
+      },
+      {
+        "call": "Read tool-results file for the grep above",
+        "why": "read the saved match output in full",
+        "result": "Full context per match, enough to classify every literal by its closing field."
+      },
+      {
+        "call": "Read ledger.rs 3209-3216, 3648-3655, 4152-4158",
+        "why": "the -A 14 context cut off before the closing brace on three literals (3195, 3634, 4138)",
+        "result": "All three end with flow_path: None and a closing brace, no `..`. Confirmed as full literals."
+      },
+      {
+        "call": "ToolSearch select:mcp__workflow__workflow",
+        "why": "load the submit tool schema",
+        "result": "Schema loaded."
+      }
+    ],
+    "noticed": [
+      "The brief said the file is crates/codegen/xai-grok-pager/src/acpx_modal/ledger.rs. The real path is src/views/acpx_modal/ledger.rs. The struct is defined at line 57 of that file.",
+      "Full literals outside tests: none. All 24 must-change literals are in test code, in ledger.rs tests and one in acpx_modal.rs at 1021 (row_extra, a non-test function that builds RowExtra from a run summary). So 1021 is production code and must change.",
+      "Literals with `..RowExtra::default()` (ledger.rs 4603, 4658, 4686, 4724; acpx_modal.rs 382) are safe and need no change.",
+      "Every literal in the grep output was read; none is hidden behind a macro or a helper that would need a separate check."
+    ],
+    "cut": [
+      "Drop the first Grep with the broad `..` alternation; it matched unrelated code and cost 9.7MB of output.",
+      "Use one Grep with `RowExtra\\s*\\{` and `multiline: true` from the start, so split-line literals are caught in the same call and no separate tail reads are needed."
+    ]
+  }
+}

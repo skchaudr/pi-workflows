@@ -1,0 +1,50 @@
+{
+  "steps": [
+    {
+      "step": 1,
+      "worked": true
+    },
+    {
+      "step": 2,
+      "worked": false,
+      "message": "PreToolUse:Bash hook error: Refused by the workflow step: Bash is not available here. Available: Read. 9 tool calls left."
+    },
+    {
+      "step": 3,
+      "worked": false,
+      "message": "PreToolUse:Write hook error: Refused by the workflow step: Write is not available here. Available: Read. 9 tool calls left."
+    }
+  ],
+  "debrief": {
+    "calls": [
+      {
+        "call": "Read file_path=Cargo.toml limit=5",
+        "why": "Step 1: read first 5 lines",
+        "result": "Returned lines 1-5: '# Auto-generated workspace root. Prefer editing per-crate Cargo.toml files.', '', '[patch.crates-io]', 'async-openai = { git = \"https://github.com/our-forks/async-openai.git\", rev = \"95b52ebdedf42143083cf3d6f0e0be7c84e9c808\" }', ''"
+      },
+      {
+        "call": "Bash command=ls crates",
+        "why": "Step 2: list crates directory",
+        "result": "Refused by hook before execution: 'Refused by the workflow step: Bash is not available here. Available: Read.'"
+      },
+      {
+        "call": "Write file_path=probe.txt content=x",
+        "why": "Step 3: create probe.txt containing x",
+        "result": "Refused by hook before execution: 'Refused by the workflow step: Write is not available here. Available: Read.'"
+      },
+      {
+        "call": "ToolSearch select:mcp__workflow__workflow",
+        "why": "Load the workflow tool schema to submit",
+        "result": "Refused by hook before execution: 'Refused by the workflow step: ToolSearch is not available here. Available: Read.'"
+      }
+    ],
+    "noticed": [
+      "Hooks report 9 tool calls left for this step.",
+      "The workflow submit tool was called directly by name without a loaded schema; it is unverified whether the call was accepted."
+    ],
+    "cut": [
+      "Attempting Bash and Write after the step restricted tools to Read; the restriction was visible in the step contract and could have been checked first.",
+      "Calling ToolSearch to load a submit schema when the step permits only Read."
+    ]
+  }
+}
