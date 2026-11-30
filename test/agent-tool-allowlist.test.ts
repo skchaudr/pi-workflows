@@ -68,7 +68,7 @@ describe("agent tool allowlists", () => {
     expect(state.status).toBe("completed");
     expect(executor.requests[0]?.contract.maxToolCalls).toBe(15);
     expect(executor.requests[0]?.prompt).toContain("allows at most 15 tool calls");
-    expect(executor.requests[0]?.prompt).toContain("A rejected call is final");
+    expect(executor.requests[0]?.prompt).toContain("A rejected call comes back with the reason");
   });
 
   it.each([false, true])(

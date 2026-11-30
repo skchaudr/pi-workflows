@@ -1903,7 +1903,7 @@ export function appendStepContract(prompt: string, contract: AgentStepContract):
     prompt += `\nThis step permits only these tools: ${JSON.stringify(contract.allowedTools)}. Matching workflow submit/update calls remain allowed. Other tool calls are blocked before execution.`;
   }
   if (contract.maxToolCalls !== undefined) {
-    prompt += `\nThis step allows at most ${contract.maxToolCalls} tool calls, the workflow tool not counted. A call past that number, to a tool not listed, or on a path outside the working folder is rejected before it runs. A rejected call is final: do not retry it, carry on with what you have, and submit.`;
+    prompt += `\nThis step allows at most ${contract.maxToolCalls} tool calls, the workflow tool not counted. A call past that number, to a tool not listed, or on a path outside the working folder is rejected before it runs. A rejected call comes back with the reason and the number of calls left: read it, carry on with what is allowed, and submit what you have when the calls run out.`;
   }
   if (contract.completion === "assistant") {
     return [
