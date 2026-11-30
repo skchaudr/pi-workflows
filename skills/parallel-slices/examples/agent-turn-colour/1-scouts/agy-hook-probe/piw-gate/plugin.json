@@ -1,0 +1,6 @@
+{
+  "name": "piw-gate",
+  "displayName": "pi-workflows step gate (probe)",
+  "version": "0.0.1",
+  "description": "Hook probe: deny with a reason, push back once on stop."
+}

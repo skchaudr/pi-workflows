@@ -18,7 +18,8 @@ import time
 
 MAX_TOOL_CALLS = 6
 TIMEOUT_S = 180
-HERE = os.path.dirname(os.path.abspath(__file__))
+# PROBE_OUT puts the event log and summary in another folder (the hook probe uses its own).
+HERE = os.environ.get("PROBE_OUT") or os.path.dirname(os.path.abspath(__file__))
 
 cwd, prompt_path = sys.argv[1], sys.argv[2]
 prompt = None if prompt_path == "--no-prompt" else open(prompt_path).read()

@@ -1,0 +1,23 @@
+{
+  "piw-gate": {
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -I /Users/sab-mini/repos/pi-workflows/skills/parallel-slices/examples/agent-turn-colour/1-scouts/agy-hook-probe/gate_hook.py workspace",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "python3 -I /Users/sab-mini/repos/pi-workflows/skills/parallel-slices/examples/agent-turn-colour/1-scouts/agy-hook-probe/gate_hook.py workspace",
+        "timeout": 10
+      }
+    ]
+  }
+}
