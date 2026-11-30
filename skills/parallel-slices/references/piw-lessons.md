@@ -26,17 +26,17 @@ These are execution lessons, not proof that all current viewer behavior is verif
 
 ## Wiring baseline from git history (2026-11-17 batch)
 
-Read from commit times only, on 2026-11-29. Commit times are when work was saved, not when it started, so every interval below is an upper bound for the work in it. Git records neither when the send began nor when the last return arrived, and not how many checks failed first.
+Read from commit times only, on 2026-11-29. Commit times are when work was saved, not when it started, and the operator says the gaps were probably not sustained wall-clock work, so no interval below is a wiring time. Git records neither when the send began nor when the last return arrived, nor how many checks failed first. The wiring stage has not been measured; this is a timeline, not a baseline.
 
-| Step                                  | Commit                          |         Time | What it holds                                                    |
-| :------------------------------------ | :------------------------------ | -----------: | :--------------------------------------------------------------- |
-| Engine fix before the send            | `11de708`                       |        13:04 | prefer the OpenRouter key, reject empty returns                  |
-| Generated outputs saved               | `1b55c91`                       |        13:06 | the eleven returns                                               |
-| Modules added, unwired                | `6037db8`                       |        13:08 | 14 files, 3,408 lines                                            |
-| Modules wired                         | `5de31d9`                       |        13:44 | 4 files, +431 −42; 36 min after the modules landed               |
-| Two defects found on first use        | `6768916`, `d284ee6`            | 13:49, 13:50 | footer glyphs showing through the filter; a missing-file warning |
-| Last defect before the evening        | `48ccb3b`                       |        14:59 | inspector title names the tab keys                               |
-| Hands-on gaps, with a new popup slice | `a67b1ca`                       |        20:13 | +2,477 lines; Shift+Tab and graph key hints missing              |
-| Shortcut conflicts                    | `d9e1f75`, `f0103e8`, `24d8b37` |  20:44–23:38 | Space role, Enter from the Runs pane, node order                 |
+| Step                                               | Commit                          |         Time | What it holds                                                    |
+| :------------------------------------------------- | :------------------------------ | -----------: | :--------------------------------------------------------------- |
+| Engine fix before the send                         | `11de708`                       |        13:04 | prefer the OpenRouter key, reject empty returns                  |
+| Generated outputs saved                            | `1b55c91`                       |        13:06 | the eleven returns                                               |
+| Modules added, unwired                             | `6037db8`                       |        13:08 | 14 files, 3,408 lines                                            |
+| Modules wired                                      | `5de31d9`                       |        13:44 | 4 files, +431 −42; 36 min between the two commits                |
+| Follow-up fixes after first use                    | `6768916`, `d284ee6`            | 13:49, 13:50 | footer glyphs showing through the filter; a missing-file warning |
+| Follow-up fix                                      | `48ccb3b`                       |        14:59 | inspector title names the tab keys                               |
+| Gaps found in hands-on use, plus a new popup slice | `a67b1ca`                       |        20:13 | +2,477 lines; Shift+Tab and graph key hints missing              |
+| Shortcut conflicts                                 | `d9e1f75`, `f0103e8`, `24d8b37` |  20:44–23:38 | Space role, Enter from the Runs pane, node order                 |
 
-Reading: wiring 3,408 generated lines took one 431-line commit 36 minutes after they landed, and the first-use defects took until 14:59. The gaps the lessons above describe (Tab and Shift+Tab, shortcut precedence) surfaced hours later, in hands-on use, across five more commits. The generation-to-wired interval is therefore not the whole wiring cost; the hands-on tail is longer than the wiring commit itself.
+Reading: the follow-up commits are continual improvement outside the initial slices' scope, not failures of them. Shift+Tab, reverse focus and the Space/Enter precedence were the inferred step: the operator intended them but the slice contracts never stated them, so no slice produced them. The lesson is that the contracts and the integrator's checklist must state such behavior explicitly. What the history cannot say is how long wiring took, or how much of the later work an integrator would have caught.
