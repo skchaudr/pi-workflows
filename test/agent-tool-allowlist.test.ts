@@ -45,6 +45,32 @@ describe("agent tool allowlists", () => {
     );
   });
 
+  it("passes maxToolCalls in the request, the prompt and the definition snapshot", async () => {
+    const executor = new ScriptedExecutor().respond("scout", { output: { found: true } });
+    const workflow = defineWorkflow({
+      name: "capped-agent",
+      startAt: "scout",
+      nodes: {
+        scout: agent({
+          prompt: () => "Find it",
+          agent: "agy",
+          allowedTools: ["read_file"],
+          maxToolCalls: 15,
+        }),
+      },
+      edges: [],
+    });
+    expect(createDefinitionSnapshot(workflow).nodes.scout).toMatchObject({ maxToolCalls: 15 });
+    const { state } = await new WorkflowEngine({
+      executor,
+      databasePath: await makeStateDatabasePath("capped-agent"),
+    }).run(workflow, {});
+    expect(state.status).toBe("completed");
+    expect(executor.requests[0]?.contract.maxToolCalls).toBe(15);
+    expect(executor.requests[0]?.prompt).toContain("allows at most 15 tool calls");
+    expect(executor.requests[0]?.prompt).toContain("A rejected call is final");
+  });
+
   it.each([false, true])(
     "preserves restrictions in child graphs and their definition snapshots (assistant=%s)",
     (assistant) => {

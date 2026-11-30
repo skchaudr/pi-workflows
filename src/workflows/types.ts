@@ -149,6 +149,12 @@ type AgentNodeBase = WorkflowNodeCommon & {
   agent?: string;
   /** Model to select on `agent` before the step runs. Needs `agent`. */
   model?: string;
+  /**
+   * Most tool calls the step may make, the workflow tool not counted. The executor allows or rejects
+   * each call before it runs and rejects every call past this number. Required on agents whose
+   * harness asks the step about each call (`agy`); refused on the others, which cannot count.
+   */
+  maxToolCalls?: number;
   prompt: (context: WorkflowNodeContext) => MaybePromise<string>;
 };
 
@@ -724,6 +730,7 @@ export type WorkflowNodeSnapshot = {
   allowedTools?: string[];
   agent?: string;
   model?: string;
+  maxToolCalls?: number;
   settingsRoute?: true;
   actionExecution?: "function" | "shell";
   effect?: { type: string; recovery: WorkflowEffectRecovery };
@@ -871,6 +878,7 @@ export type AgentStepContract = {
   attemptId: string;
   completion: AgentStepCompletion;
   allowedTools?: string[];
+  maxToolCalls?: number;
   expectedOutput?: string;
   maxOutputChars?: number;
 };

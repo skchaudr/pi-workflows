@@ -1,6 +1,10 @@
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type {
+  AcpPermissionDecision,
+  AcpPermissionRequest,
   AcpProcessLifecycle,
   AcpRuntimeEnsureInput,
   AcpRuntimeEvent,
@@ -47,6 +51,8 @@ export type AcpxMcpServer = {
 };
 
 export type AcpxRuntimeFactoryInput = {
+  /** The acpx agent the step runs on; the runtime prepares that agent's harness before launch. */
+  agent: string;
   cwd: string;
   stateDir: string;
   mcpServers: AcpxMcpServer[];
@@ -88,10 +94,11 @@ export type AcpxStepExecutorOptions = {
 export async function createAcpxRuntime(input: AcpxRuntimeFactoryInput): Promise<AcpxStepRuntime> {
   const acpx = await import("acpx/runtime");
   await fs.promises.mkdir(input.stateDir, { recursive: true });
+  if (input.agent === "agy") await writeAgySettings();
   return acpx.createAcpRuntime({
     cwd: input.cwd,
     sessionStore: acpx.createFileSessionStore({ stateDir: input.stateDir }),
-    agentRegistry: acpx.createAgentRegistry(),
+    agentRegistry: acpx.createAgentRegistry({ overrides: { agy: AGY_ARGV } }),
     // The step's allowed tools never ask (they are in the session's allowedTools). Anything else
     // reaches acpx as a permission request, and a headless step has nobody to answer it: deny.
     permissionMode: "deny-all",
@@ -107,9 +114,36 @@ export async function createAcpxRuntime(input: AcpxRuntimeFactoryInput): Promise
  * `defaultMode` (for example bypassPermissions), which skips permission checks entirely.
  * `workflowTool` is the name the agent gives the MCP `workflow` tool, added to every allowlist.
  */
-const HARNESS: Record<HarnessControlledAgent, { mode: string; workflowTool: string }> = {
-  claude: { mode: "default", workflowTool: "mcp__workflow__workflow" },
+const HARNESS: Record<HarnessControlledAgent, Harness> = {
+  claude: { mode: "default", workflowTool: "mcp__workflow__workflow", decidesEachCall: false },
+  agy: { mode: "default", workflowTool: "workflow", decidesEachCall: true },
 };
+
+/**
+ * `decidesEachCall`: the agent asks before every tool call (agy under `toolPermission: "strict"`),
+ * so the step answers each request itself and can count calls. Otherwise the allowlist goes into
+ * the session and the agent runs those tools without asking.
+ */
+type Harness = { mode: string; workflowTool: string; decidesEachCall: boolean };
+
+/**
+ * agy reads its settings from `~/.gemini/<app data dir>/settings.json`; the name must be relative.
+ * Steps use a folder pi-workflows writes, never the operator's own (`antigravity-cli`), whose
+ * settings may approve every tool call without asking. Under `strict` every call, reads included,
+ * reaches the step as a permission request (docs/AGY_HARNESS.md).
+ */
+export const AGY_APP_DATA_DIR = "pi-workflows-agy";
+const AGY_ARGV = ["agy", "acp", "--sandbox", "--app-data-dir", AGY_APP_DATA_DIR];
+export const AGY_SETTINGS = { toolPermission: "strict", enableTerminalSandbox: true } as const;
+
+async function writeAgySettings(): Promise<void> {
+  const dir = path.join(os.homedir(), ".gemini", AGY_APP_DATA_DIR);
+  await fs.promises.mkdir(dir, { recursive: true });
+  await fs.promises.writeFile(
+    path.join(dir, "settings.json"),
+    `${JSON.stringify(AGY_SETTINGS, null, 2)}\n`,
+  );
+}
 
 /**
  * Runs agent steps through acpx, so a step can run on another agent such as Claude. One
@@ -150,8 +184,24 @@ export class AcpxStepExecutor implements AgentStepExecutor {
       );
     }
     const harness = HARNESS[agent];
+    const { maxToolCalls } = request.contract;
+    if (harness.decidesEachCall !== (maxToolCalls !== undefined)) {
+      throw new Error(
+        harness.decidesEachCall
+          ? `Workflow step ${JSON.stringify(nodeId)} sets agent ${JSON.stringify(agent)} without maxToolCalls`
+          : `Workflow step ${JSON.stringify(nodeId)} sets maxToolCalls, which agent ${JSON.stringify(agent)} cannot enforce`,
+      );
+    }
     const tools = [...allowedTools, harness.workflowTool];
-    return await new AcpxStep(this.options, request, signal, { mode: harness.mode, tools }).run();
+    const calls =
+      maxToolCalls === undefined
+        ? undefined
+        : new ToolCallGate(allowedTools, harness.workflowTool, this.options.cwd, maxToolCalls);
+    return await new AcpxStep(this.options, request, signal, {
+      mode: harness.mode,
+      tools,
+      calls,
+    }).run();
   }
 }
 
@@ -172,7 +222,7 @@ class AcpxStep {
     private readonly options: AcpxStepExecutorOptions,
     private readonly request: AgentStepRequest,
     private readonly signal: AbortSignal,
-    private readonly harness: { mode: string; tools: string[] },
+    private readonly harness: { mode: string; tools: string[]; calls: ToolCallGate | undefined },
   ) {
     this.graceMs = options.abortGraceMs ?? DEFAULT_ABORT_GRACE_MS;
   }
@@ -205,7 +255,10 @@ class AcpxStep {
       agent: this.options.agent,
       mode: "oneshot",
       cwd: this.options.cwd,
-      sessionOptions: { allowedTools: this.harness.tools },
+      // An agent that asks about each call gets no session allowlist: the gate answers instead.
+      ...(this.harness.calls === undefined
+        ? { sessionOptions: { allowedTools: this.harness.tools } }
+        : {}),
     });
     await runtime.setMode({ handle, mode: this.harness.mode });
     if (this.options.model !== undefined) {
@@ -227,6 +280,7 @@ class AcpxStep {
   ): Promise<AcpxStepRuntime> {
     const factory = this.options.runtimeFactory ?? createAcpxRuntime;
     const runtime = await factory({
+      agent: this.options.agent,
       cwd: this.options.cwd,
       stateDir: this.options.stateDir,
       mcpServers: [
@@ -278,6 +332,7 @@ class AcpxStep {
       text,
       mode: "prompt",
       requestId: `${this.request.contract.attemptId}:${++this.turnCount}`,
+      ...(this.harness.calls === undefined ? {} : { onPermissionRequest: this.decideCall }),
     });
     this.turn = turn;
     const finished = finishTurn(turn, this.request.onActivity, () => this.reportingLive());
@@ -291,6 +346,21 @@ class AcpxStep {
     this.throwIfTurnBroke(outcome as AcpRuntimeTurnResult);
     return undefined;
   }
+
+  /** Answer one permission request through the gate and show the decision as the step's status. */
+  private readonly decideCall = async (
+    request: AcpPermissionRequest,
+  ): Promise<AcpPermissionDecision> => {
+    const decision = this.harness.calls!.decide(request);
+    if (this.reportingLive()) {
+      try {
+        this.request.onActivity?.({ kind: "status", text: decision.status });
+      } catch {
+        // Activity is best-effort reporting.
+      }
+    }
+    return { outcome: decision.allow ? "allow_once" : "reject_once" };
+  };
 
   /**
    * Activity is reported only while the step is still running. Once a submission is accepted, the
@@ -514,4 +584,72 @@ function killQuietly(pid: number): void {
   } catch {
     // Already gone.
   }
+}
+
+/**
+ * Decides each tool call of a step whose agent asks first. A call runs only when its tool is in the
+ * step's allowlist, every path it names is inside the step's working folder, and the step has
+ * allowed fewer than `max` calls. The workflow tool is always allowed and never counted.
+ */
+export class ToolCallGate {
+  private allowed = 0;
+  private readonly root: string;
+
+  constructor(
+    private readonly tools: readonly string[],
+    private readonly workflowTool: string,
+    cwd: string,
+    private readonly max: number,
+  ) {
+    this.root = path.resolve(cwd);
+  }
+
+  decide(request: AcpPermissionRequest): { allow: boolean; status: string } {
+    const call = request.raw.toolCall as AgentToolCall;
+    const name = typeof call.name === "string" ? call.name : undefined;
+    const label = name ?? call.title ?? "unnamed tool call";
+    if (name !== undefined && isWorkflowTool(name, this.workflowTool)) {
+      return { allow: true, status: `workflow tool allowed` };
+    }
+    const reject = (why: string) => ({ allow: false, status: `rejected ${label}: ${why}` });
+    if (name === undefined || !this.tools.includes(name)) return reject("tool not allowed");
+    const outside = callPaths(call).find((p) => !this.inside(p));
+    if (outside !== undefined) return reject(`${outside} is outside ${this.root}`);
+    if (this.allowed >= this.max) return reject(`tool-call limit ${this.max} reached`);
+    this.allowed += 1;
+    return { allow: true, status: `tool call ${this.allowed}/${this.max}: ${label}` };
+  }
+
+  private inside(candidate: string): boolean {
+    const resolved = path.resolve(this.root, candidate);
+    return resolved === this.root || resolved.startsWith(`${this.root}${path.sep}`);
+  }
+}
+
+/** ACP's tool call as agy sends it: `name` is agy's own field beside the standard ones. */
+type AgentToolCall = {
+  name?: unknown;
+  title?: string | null;
+  locations?: Array<{ path?: unknown }> | null;
+  rawInput?: unknown;
+};
+
+/** agy may name the MCP tool bare or with its server prefix. */
+function isWorkflowTool(name: string, workflowTool: string): boolean {
+  return name === workflowTool || /^(mcp_+)?workflow_+workflow$/.test(name);
+}
+
+/** Every path a call names: its `locations`, and each string input whose key names a path. */
+function callPaths(call: AgentToolCall): string[] {
+  const paths: string[] = [];
+  for (const location of call.locations ?? []) {
+    if (typeof location.path === "string") paths.push(location.path);
+  }
+  if (call.rawInput !== null && typeof call.rawInput === "object") {
+    for (const [key, value] of Object.entries(call.rawInput)) {
+      if (typeof value === "string" && /(path|file|dir|directory|cwd)$/i.test(key))
+        paths.push(value);
+    }
+  }
+  return paths;
 }

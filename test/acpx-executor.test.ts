@@ -14,6 +14,7 @@ import type {
 import { describe, expect, it, vi } from "vitest";
 import {
   AcpxStepExecutor,
+  ToolCallGate,
   type AcpxMcpServer,
   type AcpxRuntimeFactoryInput,
   type AcpxStepExecutorOptions,
@@ -87,6 +88,8 @@ class FakeRuntime implements AcpxStepRuntime {
   /** setMode and setModel calls in order, to show the mode is set before the model. */
   readonly controls: string[] = [];
   readonly sessions: AcpRuntimeEnsureInput[] = [];
+  /** The permission handler each turn was started with, in turn order. */
+  readonly permissionHandlers: Array<AcpRuntimeTurnInput["onPermissionRequest"]> = [];
   shutdowns = 0;
   cancels = 0;
   /** Set once the fake delivered every `eventsAfterCancel` artifact, as acpx does after a cancel. */
@@ -122,6 +125,7 @@ class FakeRuntime implements AcpxStepRuntime {
 
   startTurn(input: AcpRuntimeTurnInput): AcpRuntimeTurn {
     const index = this.texts.push(input.text) - 1;
+    this.permissionHandlers.push(input.onPermissionRequest);
     const turnEvents = this.options.events ?? [];
     const cancelEvents = this.options.eventsAfterCancel ?? [];
     let resolveCancel: () => void = () => undefined;
@@ -689,6 +693,141 @@ describe("AcpxStepExecutor", () => {
     await vi.waitFor(() =>
       expect(stray!.exitCode !== null || stray!.signalCode !== null).toBe(true),
     );
+  });
+});
+
+/** A permission request as agy sends it under `strict` (shape seen live, docs/AGY_HARNESS.md). */
+function agyRequest(name: string, filePath?: string, title = `call ${name}`) {
+  return {
+    sessionId: "s",
+    inferredKind: undefined,
+    raw: {
+      sessionId: "s",
+      toolCall: {
+        toolCallId: `call-${name}`,
+        name,
+        title,
+        ...(filePath === undefined
+          ? {}
+          : { locations: [{ path: filePath }], rawInput: { Path: filePath, StartLine: 1 } }),
+      },
+      options: [
+        { optionId: "allow", name: "Allow", kind: "allow_once" },
+        { optionId: "deny", name: "Deny", kind: "reject_once" },
+      ],
+    },
+  } as unknown as Parameters<ToolCallGate["decide"]>[0];
+}
+
+describe("ToolCallGate", () => {
+  it("allows listed tools inside the folder up to the limit, then rejects", () => {
+    const gate = new ToolCallGate(["read_file"], "workflow", "/repo", 2);
+    expect(gate.decide(agyRequest("read_file", "/repo/a.rs"))).toEqual({
+      allow: true,
+      status: "tool call 1/2: read_file",
+    });
+    expect(gate.decide(agyRequest("read_file", "src/b.rs")).allow).toBe(true);
+    expect(gate.decide(agyRequest("read_file", "/repo/c.rs"))).toEqual({
+      allow: false,
+      status: "rejected read_file: tool-call limit 2 reached",
+    });
+  });
+
+  it("rejects unlisted tools and paths outside the folder without counting them", () => {
+    const gate = new ToolCallGate(["read_file"], "workflow", "/repo", 1);
+    expect(gate.decide(agyRequest("run_command")).status).toBe(
+      "rejected run_command: tool not allowed",
+    );
+    expect(gate.decide(agyRequest("read_file", "/repo-other/x")).status).toBe(
+      "rejected read_file: /repo-other/x is outside /repo",
+    );
+    expect(gate.decide(agyRequest("read_file", "/repo/../etc/passwd")).allow).toBe(false);
+    expect(gate.decide(agyRequest("read_file", "/repo/ok.rs")).allow).toBe(true);
+  });
+
+  it("always allows the workflow tool, under any of its names, without counting it", () => {
+    const gate = new ToolCallGate([], "workflow", "/repo", 1);
+    for (const name of [
+      "workflow",
+      "workflow__workflow",
+      "mcp__workflow__workflow",
+      "mcp_workflow_workflow",
+    ]) {
+      expect(gate.decide(agyRequest(name)).allow).toBe(true);
+    }
+    expect(gate.decide(agyRequest("workflowish")).allow).toBe(false);
+  });
+
+  it("rejects a call without a tool name", () => {
+    const gate = new ToolCallGate(["read_file"], "workflow", "/repo", 5);
+    const request = agyRequest("read_file", "/repo/a");
+    delete (request.raw.toolCall as { name?: string }).name;
+    expect(gate.decide(request).allow).toBe(false);
+  });
+});
+
+describe("AcpxStepExecutor on agy", () => {
+  const agyStep = () => {
+    const request = makeRequest();
+    request.contract.allowedTools = ["read_file"];
+    request.contract.maxToolCalls = 1;
+    return request;
+  };
+
+  it("launches agy without a session allowlist and answers each call through the gate", async () => {
+    const activity: StepActivityBody[] = [];
+    let decisions: unknown[] = [];
+    const { executor, factory, runtime } = await setup(
+      [
+        async (call) => {
+          const ask = runtime().permissionHandlers[0]!;
+          const signal = new AbortController().signal;
+          decisions = [
+            await ask(agyRequest("read_file", "inside.rs"), { signal }),
+            await ask(agyRequest("read_file", "again.rs"), { signal }),
+          ];
+          await call(submit({ answer: 4 }));
+        },
+      ],
+      { agent: "agy", model: "gemini-3.8-flash" },
+    );
+    const result = await executor.runAgentStep(
+      { ...agyStep(), onActivity: (body) => activity.push(body) },
+      new AbortController().signal,
+    );
+
+    expect(result).toEqual({ output: { answer: 4 } });
+    expect(factory.mock.calls[0]![0].agent).toBe("agy");
+    expect(runtime().sessions[0]).not.toHaveProperty("sessionOptions");
+    expect(runtime().controls).toEqual(["mode:default", "model:gemini-3.8-flash"]);
+    expect(decisions).toEqual([{ outcome: "allow_once" }, { outcome: "reject_once" }]);
+    expect(activity).toEqual(
+      expect.arrayContaining([
+        { kind: "status", text: "tool call 1/1: read_file" },
+        { kind: "status", text: "rejected read_file: tool-call limit 1 reached" },
+      ]),
+    );
+  });
+
+  it("gives claude no gate", async () => {
+    const { executor, runtime } = await setup([async (call) => void (await call(submit(1)))]);
+    await executor.runAgentStep(makeRequest(), new AbortController().signal);
+    expect(runtime().permissionHandlers).toEqual([undefined]);
+  });
+
+  it("refuses agy without maxToolCalls and claude with it, starting nothing", async () => {
+    const agy = await setup([], { agent: "agy" });
+    const noCap = agyStep();
+    delete noCap.contract.maxToolCalls;
+    await expect(agy.executor.runAgentStep(noCap, new AbortController().signal)).rejects.toThrow(
+      /sets agent "agy" without maxToolCalls/,
+    );
+    const claude = await setup([]);
+    await expect(
+      claude.executor.runAgentStep(agyStep(), new AbortController().signal),
+    ).rejects.toThrow(/sets maxToolCalls, which agent "claude" cannot enforce/);
+    expect(agy.factory).not.toHaveBeenCalled();
+    expect(claude.factory).not.toHaveBeenCalled();
   });
 });
 

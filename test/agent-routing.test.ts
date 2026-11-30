@@ -68,6 +68,30 @@ describe("agent and model on a step: validation", () => {
     expect(message).toContain("would run on the machine's interactive settings");
   });
 
+  it("accepts agy with allowedTools and maxToolCalls", () => {
+    expect(() =>
+      oneStep(agent({ prompt, agent: "agy", allowedTools: ["read_file"], maxToolCalls: 15 }))(),
+    ).not.toThrow();
+  });
+
+  it("requires maxToolCalls on agy and refuses it where calls cannot be counted", () => {
+    expect(nodeError(oneStep(agent({ prompt, agent: "agy", allowedTools: [] })))).toContain(
+      'node review sets agent "agy" without maxToolCalls',
+    );
+    expect(
+      nodeError(oneStep(agent({ prompt, agent: "claude", allowedTools: [], maxToolCalls: 5 }))),
+    ).toContain('agent "claude" runs its allowed tools without asking');
+    expect(nodeError(oneStep(agent({ prompt, maxToolCalls: 5 })))).toContain(
+      "node review sets maxToolCalls, which needs an agent",
+    );
+  });
+
+  it.each([0, -1, 2.5, Number.NaN])("rejects maxToolCalls %s", (maxToolCalls) => {
+    expect(
+      nodeError(oneStep(agent({ prompt, agent: "agy", allowedTools: [], maxToolCalls }))),
+    ).toContain("maxToolCalls must be a positive whole number");
+  });
+
   it("rejects an agent step without allowedTools, naming the step", () => {
     const message = nodeError(oneStep(agent({ prompt, agent: "claude" })));
     expect(message).toContain("node review");

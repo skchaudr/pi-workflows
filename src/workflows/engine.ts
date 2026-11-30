@@ -1339,6 +1339,7 @@ export class WorkflowEngine {
       attemptId,
       completion: assistant === undefined ? "submit" : "assistant",
       ...(node.allowedTools === undefined ? {} : { allowedTools: [...node.allowedTools] }),
+      ...(node.maxToolCalls === undefined ? {} : { maxToolCalls: node.maxToolCalls }),
       ...(typeof node.expectedOutput === "string" ? { expectedOutput: node.expectedOutput } : {}),
       ...(assistant?.maxChars !== undefined ? { maxOutputChars: assistant.maxChars } : {}),
     };
@@ -1900,6 +1901,9 @@ export function appendStepContract(prompt: string, contract: AgentStepContract):
   const { requestId, workflowName, nodeId, attemptId, expectedOutput } = contract;
   if (contract.allowedTools !== undefined) {
     prompt += `\nThis step permits only these tools: ${JSON.stringify(contract.allowedTools)}. Matching workflow submit/update calls remain allowed. Other tool calls are blocked before execution.`;
+  }
+  if (contract.maxToolCalls !== undefined) {
+    prompt += `\nThis step allows at most ${contract.maxToolCalls} tool calls, the workflow tool not counted. A call past that number, to a tool not listed, or on a path outside the working folder is rejected before it runs. A rejected call is final: do not retry it, carry on with what you have, and submit.`;
   }
   if (contract.completion === "assistant") {
     return [

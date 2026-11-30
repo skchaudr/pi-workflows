@@ -26,8 +26,15 @@ export const NODE_ID_MAX_BYTES = 4 * 1024;
  * An agent step on any other agent would run on that machine's interactive settings, so it is
  * refused.
  */
-export const HARNESS_CONTROLLED_AGENTS = ["claude"] as const;
+export const HARNESS_CONTROLLED_AGENTS = ["claude", "agy"] as const;
 export type HarnessControlledAgent = (typeof HARNESS_CONTROLLED_AGENTS)[number];
+
+/**
+ * Agents whose harness asks the step about every tool call before it runs, so the step can count
+ * calls: these need `maxToolCalls`, and the others refuse it. Claude runs its allowed tools
+ * without asking, so a count there would be after the fact.
+ */
+export const TOOL_CALL_COUNTING_AGENTS: readonly HarnessControlledAgent[] = ["agy"];
 
 export function isHarnessControlledAgent(agent: string): agent is HarnessControlledAgent {
   return (HARNESS_CONTROLLED_AGENTS as readonly string[]).includes(agent);
@@ -67,9 +74,18 @@ function assertCommonNodeFields(node: WorkflowNodeDefinition, nodeId: string): v
 }
 
 function assertValidAgentRouting(node: AgentNodeDefinition, nodeId: string): void {
+  if (
+    node.maxToolCalls !== undefined &&
+    (!Number.isSafeInteger(node.maxToolCalls) || node.maxToolCalls < 1)
+  ) {
+    fail(`node ${nodeId} maxToolCalls must be a positive whole number`);
+  }
   if (node.agent === undefined) {
     if (node.model !== undefined) {
       fail(`node ${nodeId} sets model ${JSON.stringify(node.model)}, but model needs agent`);
+    }
+    if (node.maxToolCalls !== undefined) {
+      fail(`node ${nodeId} sets maxToolCalls, which needs an agent that asks about each call`);
     }
     return;
   }
@@ -97,6 +113,17 @@ function assertValidAgentRouting(node: AgentNodeDefinition, nodeId: string): voi
   if (typeof node.expectedOutput === "object") {
     fail(
       `node ${nodeId} sets agent ${JSON.stringify(node.agent)}, which does not support assistantMessage() completion: remove assistantMessage() or agent`,
+    );
+  }
+  const counts = TOOL_CALL_COUNTING_AGENTS.includes(node.agent);
+  if (counts && node.maxToolCalls === undefined) {
+    fail(
+      `node ${nodeId} sets agent ${JSON.stringify(node.agent)} without maxToolCalls: state the most tool calls the step may make`,
+    );
+  }
+  if (!counts && node.maxToolCalls !== undefined) {
+    fail(
+      `node ${nodeId} sets maxToolCalls, but agent ${JSON.stringify(node.agent)} runs its allowed tools without asking, so the step cannot count them`,
     );
   }
 }

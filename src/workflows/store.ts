@@ -5146,6 +5146,7 @@ function snapshotNode(
     if (node.allowedTools !== undefined) common.allowedTools = [...node.allowedTools];
     if (node.agent !== undefined) common.agent = node.agent;
     if (node.model !== undefined) common.model = node.model;
+    if (node.maxToolCalls !== undefined) common.maxToolCalls = node.maxToolCalls;
   }
   if (node.nodeType === "compute" && node.settingsRoute === true) {
     common.settingsRoute = true;

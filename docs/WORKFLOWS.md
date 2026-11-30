@@ -300,8 +300,8 @@ agent({
   `validate`, comes back to the agent as the tool result so it can correct itself. If a turn ends
   without a submission, the executor sends the same bounded reminders (two) and then fails the step
   with an error naming the step and the agent. Without `model`, the agent's own default model runs.
-- **Agent names that work:** `claude` (Claude through `claude-agent-acp`), the only agent whose
-  harness pi-workflows sets for each step (see Harness below). Its CLI must be installed and signed
+- **Agent names that work:** `claude` (Claude through `claude-agent-acp`) and `agy` (Antigravity
+  through `agy acp`), the agents whose harness pi-workflows sets for each step (see Harness below). Its CLI must be installed and signed
   in on the machine that runs the workflow. `model` must be a model the agent offers; an agent
   that does not offer it fails the step with its own error.
 - **Harness:** a step never runs on the machine's interactive agent settings. `allowedTools` is
@@ -313,10 +313,20 @@ agent({
   fails with "User refused permission". Allow rules in the step's project `.claude/settings.json`
   or `.claude/settings.local.json` still apply and can widen the list; keep them out of
   repositories that run restricted steps.
+- **Harness on `agy`:** the step starts `agy acp --sandbox --app-data-dir pi-workflows-agy` and
+  writes that folder's `settings.json` (`~/.gemini/pi-workflows-agy/`) with
+  `toolPermission: "strict"`, so the operator's own agy settings are never used and every tool
+  call, reads included, asks the step first. The step answers each request itself: it allows a call
+  only when the tool's agy name is in `allowedTools` (for example `read_file`, `grep_search`,
+  `list_dir`), every path the call names is inside the step's working folder, and fewer than
+  `maxToolCalls` calls have been allowed; everything else is rejected before it runs. The
+  `workflow` tool is always allowed and not counted. Each decision shows as the step's live status
+  line. `maxToolCalls` is required on `agy` and refused on `claude`, whose allowed tools run
+  without asking. Measurements behind this: [AGY_HARNESS.md](AGY_HARNESS.md).
 - **Rejected when the workflow loads:** `agent: "pi"`, because acpx's Pi agent cannot receive the
   `workflow` tool; omit `agent` for Pi steps. Any other agent whose harness pi-workflows cannot
   set, such as `grok-build`, because it would run on that machine's interactive settings. `agent`
-  without `allowedTools`. `model` without `agent`. An empty `agent` or `model`. `agent` together
+  without `allowedTools`. `agy` without `maxToolCalls`, and `maxToolCalls` on any other step. `model` without `agent`. An empty `agent` or `model`. `agent` together
   with `assistantMessage()` (the response must come from an origin Pi session). Each error names
   the step and the feature.
 - **Cancel, pause and time limits:** cancelling or stopping a run cancels the running step's turn,
