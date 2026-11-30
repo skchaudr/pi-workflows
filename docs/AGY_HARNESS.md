@@ -69,3 +69,13 @@ model as the tool result (`tool call denied by pre-tool hook: <reason>`) and the
 hook `allow` does not skip `toolPermission: strict`: the call still asks over ACP. An ACP denial
 ended the turn at once, with no model text and no `Stop` hook call, in both probes. So rejections
 belong in the hook, not in the ACP answer.
+
+### Stop hook result (live, 2026-11-29 17:15)
+
+Run 2 in the same record. The model follows a `PreToolUse` deny reason (it quoted it and did what
+it said). The `Stop` hook fires in ACP sessions (`terminationReason: NO_TOOL_CALL`) and
+`{"decision": "continue", "reason": ...}` keeps the turn going with the reason given to the model.
+`continuationActive` was never true after a continue (agy's struct tags it `continuation_active`;
+unconfirmed), so the step counts its own push-backs. An unrequested `run_command` that the hook
+allowed was stopped only by the ACP denial, which again ended the turn silently: the step's hook
+must deny every tool outside the step's list, with a reason.

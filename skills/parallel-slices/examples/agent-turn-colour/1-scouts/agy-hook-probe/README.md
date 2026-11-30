@@ -38,3 +38,23 @@ In `run1-deny/`: `run.out` is the tab's output, `probe.events.jsonl` the full AC
    call (stop reason `end_turn`). The first probe ended the same way. A hook denial kept the turn
    going; an ACP denial ended it. Whether the `Stop` hook fires in ACP sessions at all is still
    unknown, because no turn here ended any other way.
+
+## Run 2: `run2-stop/` (live, 2026-11-29 17:15, one Flash call, 19 s)
+
+`sh run.sh <checkout> run2-stop allow-reads`: same hook and prompt; ACP permission requests for
+reads inside the checkout allowed, everything else denied.
+
+1. **The model follows a hook's reason.** Its answer quoted the deny reason word for word
+   (`Did not work: tool call denied by pre-tool hook: Refused by the workflow step ...`), read
+   `README.md`, and reported both steps.
+2. **The `Stop` hook fires in ACP sessions and `continue` works.** Each time the model finished
+   without a tool call the hook was called (`terminationReason: NO_TOOL_CALL`), and after
+   `continue` the model answered the push-back ("I read 5 lines of README.md").
+3. **The hook's "push back only once" check failed**, so it pushed back three times. It tested
+   `continuationActive`, which agy's docs say is `true` after a Stop hook continued the turn; it
+   was never true here. agy's own struct tags the field `continuation_active`, so the docs' name
+   may be wrong; the hook did not log the raw payload, so which is unknown. A step must count its
+   own push-backs, not rely on that field.
+4. After the third push-back the model ran `git status; ls -la .gemini .pi` (not asked for). The
+   probe hook allowed it (it denies only `Cargo.toml`); the ACP answer denied it and the turn
+   ended (`end_turn`) without model text, the same ending as run 1.
