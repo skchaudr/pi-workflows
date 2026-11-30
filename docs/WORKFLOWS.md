@@ -315,11 +315,19 @@ agent({
   repositories that run restricted steps.
 - **Harness on `agy`:** the step starts `agy acp --sandbox --app-data-dir pi-workflows-agy` and
   writes that folder's `settings.json` (`~/.gemini/pi-workflows-agy/`) with
-  `toolPermission: "strict"`, so the operator's own agy settings are never used and every tool
-  call, reads included, asks the step first. The step answers each request itself: it allows a call
-  only when the tool's agy name is in `allowedTools` (for example `read_file`, `grep_search`,
-  `list_dir`), every path the call names is inside the step's working folder, and fewer than
-  `maxToolCalls` calls have been allowed; everything else is rejected before it runs. The
+  `toolPermission: "strict"`, so the operator's own agy settings are never used. It also writes a
+  hook into the step's folder, `.agents/hooks.json`, and removes it when the step ends; a step
+  refuses to start if that file already exists. agy asks the hook before every tool call. The hook
+  allows a call only when its tool's agy name is in `allowedTools` (for example `read_file`,
+  `grep_search`, `list_dir`), every path it names is inside the step's folder, and fewer than
+  `maxToolCalls` calls have been allowed. A refused call does not run, and the model gets the
+  reason as the call's result (what was refused, what is available, the calls left), so it can
+  carry on. An entry `run_command(<prefix>)` allows shell commands whose every part (split on
+  `;`, `&&`, `||`, `|`) starts with a listed prefix, with no redirects or substitutions and no
+  path outside the folder; a prefix allows any arguments, so list only read-only commands without
+  flags that run or write (`rg`, `git log`, `git show`, `ls`, `wc`). When the model stops without
+  submitting, the hook sends it back with the submission instructions, at most twice. agy then also
+  asks over ACP for every call it runs; the step allows exactly the calls its hook allowed. The
   `workflow` tool is always allowed and not counted. Each decision shows as the step's live status
   line. `maxToolCalls` is required on `agy` and refused on `claude`, whose allowed tools run
   without asking. Measurements behind this: [AGY_HARNESS.md](AGY_HARNESS.md).

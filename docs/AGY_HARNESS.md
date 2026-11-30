@@ -31,14 +31,29 @@ One Flash prompt (`skills/parallel-slices/examples/agent-turn-colour/1-scouts/ag
 - **After one denial Flash ended its turn** (`end_turn`, no text) without trying the shell command or the write. No `probe.txt` was created.
 - **code** acpx 0.22.0 takes an `onPermissionRequest` handler for the runtime and for each turn (`AcpPermissionRequest`: `raw` request, `inferredKind`), answered with `allow_once`, `reject_once` or a selected option.
 
-## The agy agent step (design, revised after the probe)
+## The agy agent step (as built, after the hook probes)
 
-1. **pi-workflows owns agy's settings.** The step launches `agy acp --sandbox --app-data-dir pi-workflows-agy` with `toolPermission: "strict"`, so every tool call reaches the step as a permission request. The operator's own agy settings are never read or changed.
-2. **The step decides each call before it runs.** The executor's `onPermissionRequest` allows a call only when its `toolCall.name` is in the step's `allowedTools` (agy names, e.g. `read_file`, `grep_search`, `list_dir`), every path in `locations` is inside the step's `cwd`, and the step has allowed fewer than `maxToolCalls` calls. Everything else is rejected, the workflow tool always allowed. This is a limit enforced before execution, not a count after the fact.
-3. **At the cap** further calls are rejected; when the turn ends the existing reminder turn asks for the submission.
-4. **Live activity** streams through `onActivity` as for Claude steps, including each allowed and rejected call.
+1. **pi-workflows owns agy's settings.** The step launches `agy acp --sandbox --app-data-dir
+pi-workflows-agy` with `toolPermission: "strict"`. The operator's own agy settings are never
+   read or changed.
+2. **The step's hook decides each call before it runs** (`src/server/agy-step-gate.ts`). The step
+   writes `<cwd>/.agents/hooks.json` (PreToolUse with matcher `*`, and Stop) pointing at
+   `src/server/acpx-agy-hook.ts`, which relays agy's payload over the step's private channel to the
+   step's gate and prints the gate's answer. Refusals carry a reason the model reads: what was
+   refused, what is available, how many calls are left. `run_command(<prefix>)` entries allow
+   shell commands part by part. The file is removed at teardown; an existing one stops the step.
+3. **The Stop hook sends a model back** when it ends a turn without submitting, with the
+   submission instructions, at most `MAX_STOP_PUSHBACKS` (2) times. The step counts push-backs
+   itself (agy's `continuationActive` was never true in the probe).
+4. **The ACP permission answer is the backstop.** Under `strict` agy still asks over ACP for each
+   call; the step allows exactly the calls its hook allowed (same tool name and arguments, which
+   agy sends identically to both) and rejects anything else. An ACP rejection ends the turn
+   without a word to the model, so the hook is where calls are refused.
+5. **Live activity:** every hook decision, ACP answer and push-back is the step's status line.
 
-Open: how agy asks for the MCP `workflow` tool under `strict`, and whether `grep_search` and `list_dir` carry `locations`. Prompts must tell the agent that a rejected call is final and to continue or submit, since Flash stopped after its first rejection.
+Not yet seen live: the whole step end to end on agy (the probes ran the pieces from a script),
+how agy names the MCP `workflow` tool to the hook, and whether agy's own `update_steps` planning
+tool reaches the hook (it ran without an ACP request in the first probe).
 
 ## Hooks (read from agy's built-in docs, 2026-11-29; not run yet)
 
@@ -79,3 +94,20 @@ it said). The `Stop` hook fires in ACP sessions (`terminationReason: NO_TOOL_CAL
 unconfirmed), so the step counts its own push-backs. An unrequested `run_command` that the hook
 allowed was stopped only by the ACP denial, which again ended the turn silently: the step's hook
 must deny every tool outside the step's list, with a reason.
+
+## Lessons (2026-11-29)
+
+1. **The step owns the harness's settings.** Without its own settings folder agy follows the
+   operator's interactive settings (`always-proceed` on the Mini). `--app-data-dir` keeps the
+   login and gives the step its own. The same lesson as `a00f254` for Claude.
+2. **A client deny policy alone controls nothing.** Under `always-proceed`, 311 tool calls and 0
+   permission requests. Under `strict` every call asks.
+3. **Hooks are the control surface.** A PreToolUse deny reaches the model with its reason and the
+   model follows it; a Stop `continue` keeps a turn going. Workspace hooks load from
+   `<checkout>/.agents/hooks.json`; a plugin added to the app data folder did not load.
+4. **An ACP denial ends the turn silently** (both probes). Refuse in the hook; keep ACP as a
+   backstop that allows what the hook allowed.
+5. **Allow commands, not only tools.** One `rg` over a file answers what 27 file reads would.
+6. **Count push-backs in the step**; do not trust a payload flag.
+7. **Probe before building.** Three Flash calls (about 30 s in all) settled what agy's docs left
+   open or got wrong.

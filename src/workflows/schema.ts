@@ -144,12 +144,14 @@ export function assertValidAgentNode(node: AgentNodeDefinition, id?: string): vo
       node.allowedTools.some(
         (name) =>
           typeof name !== "string" ||
-          !/^[A-Za-z_][A-Za-z0-9_-]*$/.test(name) ||
+          !/^[A-Za-z_][A-Za-z0-9_-]*(\([^()]+\))?$/.test(name) ||
           name === "workflow",
       ) ||
       new Set(node.allowedTools).size !== node.allowedTools.length)
   ) {
-    fail(`node ${nodeId} allowedTools must contain unique exact tool names other than workflow`);
+    fail(
+      `node ${nodeId} allowedTools must contain unique exact tool names other than workflow, each optionally with a rule in parentheses such as run_command(rg)`,
+    );
   }
   if (node.expectedOutput !== undefined && typeof node.expectedOutput !== "string") {
     const output = node.expectedOutput as { kind?: unknown; maxChars?: unknown };

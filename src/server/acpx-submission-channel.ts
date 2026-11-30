@@ -4,8 +4,8 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 
-/** One tool call as the MCP script forwards it. */
-export type ChannelCall = { callId: unknown; arguments: unknown };
+/** One call as a step script forwards it: a workflow tool call, or (`kind: "hook"`) an agy hook payload. */
+export type ChannelCall = { callId: unknown; arguments: unknown; kind?: "hook" };
 export type ChannelAnswer = { ok: boolean; text: string };
 export type ChannelHandler = (call: ChannelCall) => Promise<ChannelAnswer>;
 
@@ -47,11 +47,17 @@ export class SubmissionChannel {
         server.once("error", reject);
         server.listen(socketPath, resolve);
       });
+      await fs.promises.writeFile(channel.tokenPath, channel.token, { mode: 0o600 });
     } catch (error) {
       await fs.promises.rm(dir, { recursive: true, force: true });
       throw error;
     }
     return channel;
+  }
+
+  /** Where the agy hook script reads the token: beside the socket, in the folder only we can enter. */
+  get tokenPath(): string {
+    return path.join(this.dir, "token");
   }
 
   /** Environment for the MCP script: where to connect, the token, and the tool schema. */
@@ -91,7 +97,11 @@ export class SubmissionChannel {
       try {
         const parsed = JSON.parse(line) as { token?: unknown } & ChannelCall;
         if (!sameToken(this.token, parsed.token)) return UNAUTHORIZED;
-        return await handler({ callId: parsed.callId, arguments: parsed.arguments });
+        return await handler({
+          callId: parsed.callId,
+          arguments: parsed.arguments,
+          ...(parsed.kind === "hook" ? { kind: "hook" as const } : {}),
+        });
       } catch (error) {
         return { ok: false, text: error instanceof Error ? error.message : String(error) };
       }

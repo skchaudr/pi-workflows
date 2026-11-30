@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
@@ -14,7 +14,6 @@ import type {
 import { describe, expect, it, vi } from "vitest";
 import {
   AcpxStepExecutor,
-  ToolCallGate,
   type AcpxMcpServer,
   type AcpxRuntimeFactoryInput,
   type AcpxStepExecutorOptions,
@@ -697,95 +696,83 @@ describe("AcpxStepExecutor", () => {
 });
 
 /** A permission request as agy sends it under `strict` (shape seen live, docs/AGY_HARNESS.md). */
-function agyRequest(name: string, filePath?: string, title = `call ${name}`) {
+function agyRequest(name: string, rawInput: Record<string, unknown>) {
   return {
     sessionId: "s",
     inferredKind: undefined,
     raw: {
       sessionId: "s",
-      toolCall: {
-        toolCallId: `call-${name}`,
-        name,
-        title,
-        ...(filePath === undefined
-          ? {}
-          : { locations: [{ path: filePath }], rawInput: { Path: filePath, StartLine: 1 } }),
-      },
+      toolCall: { toolCallId: `call-${name}`, name, title: `call ${name}`, rawInput },
       options: [
         { optionId: "allow", name: "Allow", kind: "allow_once" },
         { optionId: "deny", name: "Deny", kind: "reject_once" },
       ],
     },
-  } as unknown as Parameters<ToolCallGate["decide"]>[0];
+  } as unknown as Parameters<NonNullable<AcpRuntimeTurnInput["onPermissionRequest"]>>[0];
 }
 
-describe("ToolCallGate", () => {
-  it("allows listed tools inside the folder up to the limit, then rejects", () => {
-    const gate = new ToolCallGate(["read_file"], "workflow", "/repo", 2);
-    expect(gate.decide(agyRequest("read_file", "/repo/a.rs"))).toEqual({
-      allow: true,
-      status: "tool call 1/2: read_file",
-    });
-    expect(gate.decide(agyRequest("read_file", "src/b.rs")).allow).toBe(true);
-    expect(gate.decide(agyRequest("read_file", "/repo/c.rs"))).toEqual({
-      allow: false,
-      status: "rejected read_file: tool-call limit 2 reached",
-    });
-  });
-
-  it("rejects unlisted tools and paths outside the folder without counting them", () => {
-    const gate = new ToolCallGate(["read_file"], "workflow", "/repo", 1);
-    expect(gate.decide(agyRequest("run_command")).status).toBe(
-      "rejected run_command: tool not allowed",
+/** Run the step's installed agy hook the way agy does: its command through a shell, payload on stdin. */
+async function runHook(cwd: string, payload: unknown): Promise<Record<string, unknown>> {
+  const hooks = JSON.parse(fs.readFileSync(path.join(cwd, ".agents", "hooks.json"), "utf8")) as {
+    "pi-workflows-step": {
+      PreToolUse: Array<{ matcher: string; hooks: Array<{ command: string }> }>;
+    };
+  };
+  const command = hooks["pi-workflows-step"].PreToolUse[0]!.hooks[0]!.command;
+  const stdout = await new Promise<string>((resolve, reject) => {
+    const child = execFile("sh", ["-c", command], (error, out) =>
+      error ? reject(error) : resolve(out),
     );
-    expect(gate.decide(agyRequest("read_file", "/repo-other/x")).status).toBe(
-      "rejected read_file: /repo-other/x is outside /repo",
-    );
-    expect(gate.decide(agyRequest("read_file", "/repo/../etc/passwd")).allow).toBe(false);
-    expect(gate.decide(agyRequest("read_file", "/repo/ok.rs")).allow).toBe(true);
+    child.stdin!.end(JSON.stringify(payload));
   });
-
-  it("always allows the workflow tool, under any of its names, without counting it", () => {
-    const gate = new ToolCallGate([], "workflow", "/repo", 1);
-    for (const name of [
-      "workflow",
-      "workflow__workflow",
-      "mcp__workflow__workflow",
-      "mcp_workflow_workflow",
-    ]) {
-      expect(gate.decide(agyRequest(name)).allow).toBe(true);
-    }
-    expect(gate.decide(agyRequest("workflowish")).allow).toBe(false);
-  });
-
-  it("rejects a call without a tool name", () => {
-    const gate = new ToolCallGate(["read_file"], "workflow", "/repo", 5);
-    const request = agyRequest("read_file", "/repo/a");
-    delete (request.raw.toolCall as { name?: string }).name;
-    expect(gate.decide(request).allow).toBe(false);
-  });
-});
+  return JSON.parse(stdout) as Record<string, unknown>;
+}
 
 describe("AcpxStepExecutor on agy", () => {
   const agyStep = () => {
     const request = makeRequest();
-    request.contract.allowedTools = ["read_file"];
-    request.contract.maxToolCalls = 1;
+    request.contract.allowedTools = ["read_file", "run_command(rg)"];
+    request.contract.maxToolCalls = 2;
     return request;
   };
+  const toolCall = (name: string, args: Record<string, unknown>) => ({
+    hookEventName: "PreToolUse",
+    toolCall: { id: "t", name, args },
+  });
 
-  it("launches agy without a session allowlist and answers each call through the gate", async () => {
+  it("decides each call through its hook with reasons, backs it up over ACP, and pushes back a stop", async () => {
     const activity: StepActivityBody[] = [];
-    let decisions: unknown[] = [];
-    const { executor, factory, runtime } = await setup(
+    const hookAnswers: unknown[] = [];
+    const acpAnswers: unknown[] = [];
+    let cwd = "";
+    const { executor, runtime } = await setup(
       [
         async (call) => {
+          cwd = runtime().input.cwd;
           const ask = runtime().permissionHandlers[0]!;
           const signal = new AbortController().signal;
-          decisions = [
-            await ask(agyRequest("read_file", "inside.rs"), { signal }),
-            await ask(agyRequest("read_file", "again.rs"), { signal }),
-          ];
+          const read = { Path: path.join(cwd, "a.rs"), StartLine: 1, EndLine: 5 };
+          hookAnswers.push(await runHook(cwd, toolCall("read_file", read)));
+          acpAnswers.push(await ask(agyRequest("read_file", read), { signal }));
+          hookAnswers.push(
+            await runHook(cwd, toolCall("run_command", { CommandLine: "rm -rf src" })),
+          );
+          hookAnswers.push(
+            await runHook(cwd, toolCall("run_command", { CommandLine: "rg Theme | wc -l" })),
+          );
+          hookAnswers.push(
+            await runHook(cwd, toolCall("run_command", { CommandLine: "rg Theme ~/.acpx" })),
+          );
+          hookAnswers.push(
+            await runHook(cwd, toolCall("run_command", { CommandLine: "rg x src" })),
+          );
+          hookAnswers.push(
+            await runHook(cwd, toolCall("read_file", { Path: path.join(cwd, "b") })),
+          );
+          acpAnswers.push(await ask(agyRequest("view_file", { Path: "/etc/passwd" }), { signal }));
+          hookAnswers.push(
+            await runHook(cwd, { hookEventName: "Stop", terminationReason: "NO_TOOL_CALL" }),
+          );
           await call(submit({ answer: 4 }));
         },
       ],
@@ -797,22 +784,50 @@ describe("AcpxStepExecutor on agy", () => {
     );
 
     expect(result).toEqual({ output: { answer: 4 } });
-    expect(factory.mock.calls[0]![0].agent).toBe("agy");
     expect(runtime().sessions[0]).not.toHaveProperty("sessionOptions");
     expect(runtime().controls).toEqual(["mode:default", "model:gemini-3.8-flash"]);
-    expect(decisions).toEqual([{ outcome: "allow_once" }, { outcome: "reject_once" }]);
+    const [read, rm, piped, outside, second, overLimit, stop] = hookAnswers as Array<{
+      decision?: string;
+      reason?: string;
+    }>;
+    expect(read).toEqual({ decision: "allow" });
+    expect(rm?.decision).toBe("deny");
+    expect(rm?.reason).toContain("the command `rm -rf src` is not allowed");
+    expect(rm?.reason).toContain("run_command for commands starting with: rg");
+    expect(piped?.reason).toContain("the command `wc -l` is not allowed");
+    expect(outside?.reason).toMatch(/\.acpx is outside the folder this step may use/);
+    expect(second).toEqual({ decision: "allow" });
+    expect(overLimit?.reason).toContain("limit of 2 tool calls is reached");
+    expect(stop?.decision).toBe("continue");
+    expect(stop?.reason).toContain(`"requestId": "${REQUEST_ID}"`);
+    expect(acpAnswers).toEqual([{ outcome: "allow_once" }, { outcome: "reject_once" }]);
     expect(activity).toEqual(
       expect.arrayContaining([
-        { kind: "status", text: "tool call 1/1: read_file" },
-        { kind: "status", text: "rejected read_file: tool-call limit 1 reached" },
+        { kind: "status", text: `tool call 1/2: read_file ${path.join(cwd, "a.rs")}` },
+        { kind: "status", text: `ran read_file ${path.join(cwd, "a.rs")}` },
+        { kind: "status", text: "push-back 1/2: stopped without a submission" },
       ]),
     );
+    expect(fs.existsSync(path.join(cwd, ".agents"))).toBe(false);
   });
 
-  it("gives claude no gate", async () => {
+  it("refuses to start beside another hooks file and leaves it as it was", async () => {
+    const { executor, factory } = await setup([], { agent: "agy" });
+    const cwd = (executor as unknown as { options: { cwd: string } }).options.cwd;
+    fs.mkdirSync(path.join(cwd, ".agents"));
+    fs.writeFileSync(path.join(cwd, ".agents", "hooks.json"), "{}");
+    await expect(executor.runAgentStep(agyStep(), new AbortController().signal)).rejects.toThrow(
+      /hooks.json already exists/,
+    );
+    expect(fs.readFileSync(path.join(cwd, ".agents", "hooks.json"), "utf8")).toBe("{}");
+    expect(factory).not.toHaveBeenCalled();
+  });
+
+  it("gives claude no gate and writes no hook", async () => {
     const { executor, runtime } = await setup([async (call) => void (await call(submit(1)))]);
     await executor.runAgentStep(makeRequest(), new AbortController().signal);
     expect(runtime().permissionHandlers).toEqual([undefined]);
+    expect(fs.existsSync(path.join(runtime().input.cwd, ".agents"))).toBe(false);
   });
 
   it("refuses agy without maxToolCalls and claude with it, starting nothing", async () => {

@@ -31,15 +31,21 @@ import {
   type ChannelAnswer,
   type ChannelCall,
 } from "./acpx-submission-channel.js";
+import { AgyStepGate } from "./agy-step-gate.js";
 import { MAX_SUBMISSION_REMINDERS } from "./recovery.js";
 import type { SupervisedProcessRegistry } from "./rpc-executor.js";
 import { stepActivityFromAcpx } from "./step-activity.js";
 
 // Production resolves the compiled .js; tests and dev checkouts run the .ts source, which node
 // type-strips (the script imports nothing from the package).
-const MCP_SCRIPT_PATH = ["./acpx-submit-mcp.js", "./acpx-submit-mcp.ts"]
-  .map((candidate) => fileURLToPath(new URL(candidate, import.meta.url)))
-  .find((candidate) => fs.existsSync(candidate));
+const MCP_SCRIPT_PATH = scriptPath("acpx-submit-mcp");
+const AGY_HOOK_SCRIPT_PATH = scriptPath("acpx-agy-hook");
+
+function scriptPath(name: string): string | undefined {
+  return [`./${name}.js`, `./${name}.ts`]
+    .map((candidate) => fileURLToPath(new URL(candidate, import.meta.url)))
+    .find((candidate) => fs.existsSync(candidate));
+}
 const DEFAULT_ABORT_GRACE_MS = 3_000;
 
 /** A stdio MCP server as acpx's runtime takes it (the ACP stdio shape). */
@@ -120,17 +126,18 @@ const HARNESS: Record<HarnessControlledAgent, Harness> = {
 };
 
 /**
- * `decidesEachCall`: the agent asks before every tool call (agy under `toolPermission: "strict"`),
- * so the step answers each request itself and can count calls. Otherwise the allowlist goes into
- * the session and the agent runs those tools without asking.
+ * `decidesEachCall`: the step decides every tool call before it runs (agy, through its hooks and
+ * `toolPermission: "strict"`), so it can give reasons and count calls. Otherwise the allowlist goes
+ * into the session and the agent runs those tools without asking.
  */
 type Harness = { mode: string; workflowTool: string; decidesEachCall: boolean };
 
 /**
  * agy reads its settings from `~/.gemini/<app data dir>/settings.json`; the name must be relative.
  * Steps use a folder pi-workflows writes, never the operator's own (`antigravity-cli`), whose
- * settings may approve every tool call without asking. Under `strict` every call, reads included,
- * reaches the step as a permission request (docs/AGY_HARNESS.md).
+ * settings may approve every tool call without asking. The step's own hook (written into the
+ * step's folder as `.agents/hooks.json`) decides each call first; under `strict` every call, reads
+ * included, then also reaches the step as a permission request (docs/AGY_HARNESS.md).
  */
 export const AGY_APP_DATA_DIR = "pi-workflows-agy";
 const AGY_ARGV = ["agy", "acp", "--sandbox", "--app-data-dir", AGY_APP_DATA_DIR];
@@ -196,7 +203,7 @@ export class AcpxStepExecutor implements AgentStepExecutor {
     const calls =
       maxToolCalls === undefined
         ? undefined
-        : new ToolCallGate(allowedTools, harness.workflowTool, this.options.cwd, maxToolCalls);
+        : new AgyStepGate(allowedTools, harness.workflowTool, this.options.cwd, maxToolCalls);
     return await new AcpxStep(this.options, request, signal, {
       mode: harness.mode,
       tools,
@@ -208,6 +215,7 @@ export class AcpxStepExecutor implements AgentStepExecutor {
 class AcpxStep {
   private readonly graceMs: number;
   private readonly agentPids = new Set<number>();
+  private removeHook: (() => Promise<void>) | undefined;
   private registrations: Promise<unknown> = Promise.resolve();
   private accepted: { value: unknown } | undefined;
   private failure: unknown;
@@ -222,7 +230,7 @@ class AcpxStep {
     private readonly options: AcpxStepExecutorOptions,
     private readonly request: AgentStepRequest,
     private readonly signal: AbortSignal,
-    private readonly harness: { mode: string; tools: string[]; calls: ToolCallGate | undefined },
+    private readonly harness: { mode: string; tools: string[]; calls: AgyStepGate | undefined },
   ) {
     this.graceMs = options.abortGraceMs ?? DEFAULT_ABORT_GRACE_MS;
   }
@@ -248,6 +256,16 @@ class AcpxStep {
     scriptPath: string,
     channel: SubmissionChannel,
   ): Promise<AgentStepSubmission> {
+    if (this.harness.calls !== undefined) {
+      if (AGY_HOOK_SCRIPT_PATH === undefined) {
+        throw new Error("The pi-workflows agy hook script is missing from this installation");
+      }
+      this.removeHook = await installAgyHook(this.options.cwd, [
+        process.execPath,
+        AGY_HOOK_SCRIPT_PATH,
+        channel.socketPath,
+      ]);
+    }
     const runtime = await this.openRuntime(scriptPath, channel);
     this.assertOpen();
     const handle = await runtime.ensureSession({
@@ -347,20 +365,48 @@ class AcpxStep {
     return undefined;
   }
 
-  /** Answer one permission request through the gate and show the decision as the step's status. */
+  /** Answer one ACP permission request through the gate's backstop and show the decision. */
   private readonly decideCall = async (
     request: AcpPermissionRequest,
   ): Promise<AcpPermissionDecision> => {
     const decision = this.harness.calls!.decide(request);
-    if (this.reportingLive()) {
-      try {
-        this.request.onActivity?.({ kind: "status", text: decision.status });
-      } catch {
-        // Activity is best-effort reporting.
-      }
-    }
+    this.reportStatus(decision.status);
     return { outcome: decision.allow ? "allow_once" : "reject_once" };
   };
+
+  /** Answer one agy hook call (PreToolUse or Stop) through the gate, as agy's hook JSON. */
+  private hookCall(payload: unknown): ChannelAnswer {
+    const gate = this.harness.calls;
+    if (gate === undefined) return { ok: false, text: "This step takes no hook calls." };
+    const hook = (payload ?? {}) as {
+      hookEventName?: unknown;
+      toolCall?: { name?: unknown; args?: unknown } | null;
+    };
+    if (hook.hookEventName === "PreToolUse") {
+      const decision = gate.preToolUse(hook.toolCall?.name, hook.toolCall?.args);
+      this.reportStatus(decision.status);
+      const answer = decision.allow
+        ? { decision: "allow" }
+        : { decision: "deny", reason: decision.reason };
+      return { ok: true, text: JSON.stringify(answer) };
+    }
+    if (hook.hookEventName === "Stop") {
+      const decision = gate.stop(this.accepted !== undefined, this.request.contract.requestId);
+      this.reportStatus(decision.status);
+      const answer = decision.continueTurn ? { decision: "continue", reason: decision.reason } : {};
+      return { ok: true, text: JSON.stringify(answer) };
+    }
+    return { ok: true, text: "{}" };
+  }
+
+  private reportStatus(text: string): void {
+    if (!this.reportingLive()) return;
+    try {
+      this.request.onActivity?.({ kind: "status", text });
+    } catch {
+      // Activity is best-effort reporting.
+    }
+  }
 
   /**
    * Activity is reported only while the step is still running. Once a submission is accepted, the
@@ -390,6 +436,7 @@ class AcpxStep {
   }
 
   private async handleCall(call: ChannelCall): Promise<ChannelAnswer> {
+    if (call.kind === "hook") return this.hookCall(call.arguments);
     const input = parseWorkflowSubmissionInput(call.arguments);
     const { requestId, attemptId } = this.request.contract;
     if (input.requestId !== requestId) {
@@ -490,6 +537,7 @@ class AcpxStep {
       await this.reapAgents();
       await this.registrations;
     } finally {
+      await this.removeHook?.();
       await channel.close();
     }
   }
@@ -587,69 +635,38 @@ function killQuietly(pid: number): void {
 }
 
 /**
- * Decides each tool call of a step whose agent asks first. A call runs only when its tool is in the
- * step's allowlist, every path it names is inside the step's working folder, and the step has
- * allowed fewer than `max` calls. The workflow tool is always allowed and never counted.
+ * Write the step's agy hook into `<cwd>/.agents/hooks.json`, where agy reads workspace hooks, and
+ * return its removal. A hooks file already there belongs to someone else (or to another step in the
+ * same folder), so the step refuses to start rather than replace it.
  */
-export class ToolCallGate {
-  private allowed = 0;
-  private readonly root: string;
-
-  constructor(
-    private readonly tools: readonly string[],
-    private readonly workflowTool: string,
-    cwd: string,
-    private readonly max: number,
-  ) {
-    this.root = path.resolve(cwd);
-  }
-
-  decide(request: AcpPermissionRequest): { allow: boolean; status: string } {
-    const call = request.raw.toolCall as AgentToolCall;
-    const name = typeof call.name === "string" ? call.name : undefined;
-    const label = name ?? call.title ?? "unnamed tool call";
-    if (name !== undefined && isWorkflowTool(name, this.workflowTool)) {
-      return { allow: true, status: `workflow tool allowed` };
+async function installAgyHook(cwd: string, argv: string[]): Promise<() => Promise<void>> {
+  const dir = path.join(cwd, ".agents");
+  const file = path.join(dir, "hooks.json");
+  const createdDir = !fs.existsSync(dir);
+  const handler = { type: "command", command: argv.map(shellQuote).join(" "), timeout: 10 };
+  const hooks = {
+    "pi-workflows-step": {
+      PreToolUse: [{ matcher: "*", hooks: [handler] }],
+      Stop: [handler],
+    },
+  };
+  await fs.promises.mkdir(dir, { recursive: true });
+  try {
+    await fs.promises.writeFile(file, `${JSON.stringify(hooks, null, 2)}\n`, { flag: "wx" });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+      throw new Error(
+        `${file} already exists; an agy step writes its own hooks there and will not replace another's`,
+      );
     }
-    const reject = (why: string) => ({ allow: false, status: `rejected ${label}: ${why}` });
-    if (name === undefined || !this.tools.includes(name)) return reject("tool not allowed");
-    const outside = callPaths(call).find((p) => !this.inside(p));
-    if (outside !== undefined) return reject(`${outside} is outside ${this.root}`);
-    if (this.allowed >= this.max) return reject(`tool-call limit ${this.max} reached`);
-    this.allowed += 1;
-    return { allow: true, status: `tool call ${this.allowed}/${this.max}: ${label}` };
+    throw error;
   }
-
-  private inside(candidate: string): boolean {
-    const resolved = path.resolve(this.root, candidate);
-    return resolved === this.root || resolved.startsWith(`${this.root}${path.sep}`);
-  }
+  return async () => {
+    await fs.promises.rm(file, { force: true });
+    if (createdDir) await fs.promises.rmdir(dir).catch(() => undefined);
+  };
 }
 
-/** ACP's tool call as agy sends it: `name` is agy's own field beside the standard ones. */
-type AgentToolCall = {
-  name?: unknown;
-  title?: string | null;
-  locations?: Array<{ path?: unknown }> | null;
-  rawInput?: unknown;
-};
-
-/** agy may name the MCP tool bare or with its server prefix. */
-function isWorkflowTool(name: string, workflowTool: string): boolean {
-  return name === workflowTool || /^(mcp_+)?workflow_+workflow$/.test(name);
-}
-
-/** Every path a call names: its `locations`, and each string input whose key names a path. */
-function callPaths(call: AgentToolCall): string[] {
-  const paths: string[] = [];
-  for (const location of call.locations ?? []) {
-    if (typeof location.path === "string") paths.push(location.path);
-  }
-  if (call.rawInput !== null && typeof call.rawInput === "object") {
-    for (const [key, value] of Object.entries(call.rawInput)) {
-      if (typeof value === "string" && /(path|file|dir|directory|cwd)$/i.test(key))
-        paths.push(value);
-    }
-  }
-  return paths;
+function shellQuote(word: string): string {
+  return `'${word.replaceAll("'", `'\\''`)}'`;
 }

@@ -87,6 +87,10 @@ Read every dry-run prompt in `<tasks>_out/_prompts/`, not just the sizes. Run th
 
 [The piw run lessons](references/piw-lessons.md) show why compile success and interaction success are separate.
 
+## Task-generating slices
+
+A slice can return a task packet for a later code slice instead of code. Start with a zero-tool writer, and add tool-using scouts only for the facts its packet measurably lacked, run as workflow steps with an enforced call limit: [task-generating slices](references/task-slices.md).
+
 ## Finish
 
 Report what was generated and integrated, checks actually run, blockers, artifact paths, and the actual cost from the usage files with its multiple against the baseline. Add the run to the ledger. Do not claim live verification from compilation, or integration from staged files. On cancellation stop further dispatch, keep what was received, and name any requests still in flight.

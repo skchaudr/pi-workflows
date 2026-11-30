@@ -207,6 +207,7 @@ describe("Pi package resources", () => {
       "references/slice-template.md",
       "references/review-brief.md",
       "references/piw-lessons.md",
+      "references/task-slices.md",
     ]);
     for (const link of links) {
       if (link === undefined) throw new Error("Missing parallel-slices reference path");
