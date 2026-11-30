@@ -1,0 +1,17 @@
+{
+  "readAt": "2026-11-30T01:59:20+00:00",
+  "groups": {
+    "GEMINI MODELS": {
+      "weekly": 64.69,
+      "weeklyNote": "Refreshes in 4d 20h 44m",
+      "fiveHour": 87.73,
+      "fiveHourNote": "Refreshes in 44m"
+    },
+    "CLAUDE AND GPT MODELS": {
+      "weekly": 100.0,
+      "weeklyNote": "Quota available",
+      "fiveHour": 100.0,
+      "fiveHourNote": "Quota available"
+    }
+  }
+}

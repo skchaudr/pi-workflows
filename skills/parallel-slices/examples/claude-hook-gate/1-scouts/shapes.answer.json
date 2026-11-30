@@ -1,0 +1,424 @@
+{
+  "debrief": {
+    "calls": [
+      {
+        "call": "rg -n \"PreToolUse|Hook|bypassPermissions\" claude-agent-sdk/sdk.d.ts",
+        "result": "Located type names and line numbers for BaseHookInput (167), PreToolUseHookInput (410, 2546), PreToolUseHookSpecificOutput (411, 2553), StopHookInput (478, 8305), StopHookSpecificOutput (479, 8327), SyncHookJSONOutput (484, 8373), and occurrences of bypassPermissions.",
+        "why": "Search for hook types and permission mode in sdk.d.ts"
+      },
+      {
+        "call": "rg -n \"type PreToolUseHook\" claude-agent-sdk/sdk.d.ts",
+        "result": "Found PreToolUseHookInput at line 2546 and PreToolUseHookSpecificOutput at line 2553.",
+        "why": "Locate exact definition line of PreToolUse hook types"
+      },
+      {
+        "call": "rg -n \"type (HookPermissionDecision|HookJSONOutput|SyncHookJSONOutput)\" claude-agent-sdk/sdk.d.ts",
+        "result": "Found HookJSONOutput at 877, HookPermissionDecision at 879, SyncHookJSONOutput at 8373.",
+        "why": "Locate definition lines of hook output and permission decision types"
+      },
+      {
+        "call": "read_file lines 165-220 of claude-agent-sdk/sdk.d.ts",
+        "result": "Read BaseHookInput fields: session_id, transcript_path, cwd, prompt_id, permission_mode, agent_id, agent_type, effort.",
+        "why": "Read BaseHookInput struct fields"
+      },
+      {
+        "call": "read_file lines 2540-2580 of claude-agent-sdk/sdk.d.ts",
+        "result": "Read PreToolUseHookInput fields (hook_event_name, tool_name, tool_input, tool_use_id) and PreToolUseHookSpecificOutput fields (permissionDecision, permissionDecisionReason, updatedInput, additionalContext).",
+        "why": "Read PreToolUseHookInput and PreToolUseHookSpecificOutput definitions"
+      },
+      {
+        "call": "read_file lines 8300-8405 of claude-agent-sdk/sdk.d.ts",
+        "result": "Read StopHookInput fields (stop_hook_active, last_assistant_message, background_tasks, session_crons), StopHookSpecificOutput (additionalContext), and SyncHookJSONOutput (decision, reason, continue, etc.).",
+        "why": "Read StopHookInput, StopHookSpecificOutput, and SyncHookJSONOutput definitions"
+      },
+      {
+        "call": "read_file lines 125-165 of claude-agent-sdk/sdk.d.ts",
+        "result": "Read AsyncHookJSONOutput definition (async: true, asyncTimeout).",
+        "why": "Check async hook JSON output shape"
+      },
+      {
+        "call": "rg -n \"bypassPermissions\" claude-agent-sdk/",
+        "result": "Found references in sdk-tools.d.ts (line 690) and sdk.d.ts (lines 694, 1829, 1842, 2291, 2603, 2974, 4378, 5075, 5783).",
+        "why": "Check how bypassPermissions is referenced across typings"
+      },
+      {
+        "call": "read_file lines 2595-2625 of claude-agent-sdk/sdk.d.ts",
+        "result": "Read setPermissionMode and setMcpPermissionModeOverride comments regarding tightening only and bypassPermissions.",
+        "why": "Check permission mode override rules"
+      },
+      {
+        "call": "read_file lines 4765-4785 of claude-agent-sdk/sdk.d.ts",
+        "result": "Read SDKPermissionDeniedMessage docstring noting that PreToolUse hook denies resolve before canUseTool runs.",
+        "why": "Examine hook denial behavior relative to permission modes and prompts"
+      },
+      {
+        "call": "rg --files",
+        "result": "Listed file tree including claude-agent-sdk/ and claude-agent-acp/ files.",
+        "why": "Check available files in workspace"
+      },
+      {
+        "call": "rg -n \"permissionDecision\" claude-agent-sdk/sdk.d.ts",
+        "result": "Found permissionDecision occurrences at lines 2542, 2543, 2555, 2556.",
+        "why": "Check all references to permissionDecision to find relevant contracts"
+      }
+    ],
+    "cut": [
+      "Skip inspecting AsyncHookJSONOutput and setPermissionMode when focused on PreToolUse and Stop hook input/output contracts.",
+      "Group line lookups of related types into fewer targeted rg queries."
+    ],
+    "noticed": [
+      "Line 2540 defines PreModelSwitchHookSpecificOutput noting the exact PreToolUse contract: allow proceeds, deny cancels, ask asks user (headless refuses).",
+      "Line 4771 notes PreToolUse hook denies resolve before canUseTool runs and are not covered by SDKPermissionDeniedMessage auto-deny events.",
+      "StopHookInput includes background_tasks and session_crons to allow hooks to detect in-flight or scheduled tasks."
+    ]
+  },
+  "events": [
+    {
+      "event": "PreToolUse",
+      "input": [
+        {
+          "fact": {
+            "line": 168,
+            "path": "claude-agent-sdk/sdk.d.ts",
+            "text": "    session_id: string;"
+          },
+          "field": "session_id",
+          "type": "string"
+        },
+        {
+          "fact": {
+            "line": 169,
+            "path": "claude-agent-sdk/sdk.d.ts",
+            "text": "    transcript_path: string;"
+          },
+          "field": "transcript_path",
+          "type": "string"
+        },
+        {
+          "fact": {
+            "line": 170,
+            "path": "claude-agent-sdk/sdk.d.ts",
+            "text": "    cwd: string;"
+          },
+          "field": "cwd",
+          "type": "string"
+        },
+        {
+          "fact": {
+            "line": 174,
+            "path": "claude-agent-sdk/sdk.d.ts",
+            "text": "    prompt_id?: string;"
+          },
+          "field": "prompt_id",
+          "type": "string | undefined"
+        },
+        {
+          "fact": {
+            "line": 175,
+            "path": "claude-agent-sdk/sdk.d.ts",
+            "text": "    permission_mode?: string;"
+          },
+          "field": "permission_mode",
+          "type": "string | undefined"
+        },
+        {
+          "fact": {
+            "line": 179,
+            "path": "claude-agent-sdk/sdk.d.ts",
+            "text": "    agent_id?: string;"
+          },
+          "field": "agent_id",
+          "type": "string | undefined"
+        },
+        {
+          "fact": {
+            "line": 183,
+            "path": "claude-agent-sdk/sdk.d.ts",
+            "text": "    agent_type?: string;"
+          },
+          "field": "agent_type",
+          "type": "string | undefined"
+        },
+        {
+          "fact": {
+            "line": 187,
+            "path": "claude-agent-sdk/sdk.d.ts",
+            "text": "    effort?: {"
+          },
+          "field": "effort",
+          "type": "{ level: string } | undefined"
+        },
+        {
+          "fact": {
+            "line": 2547,
+            "path": "claude-agent-sdk/sdk.d.ts",
+            "text": "    hook_event_name: 'PreToolUse';"
+          },
+          "field": "hook_event_name",
+          "type": "'PreToolUse'"
+        },
+        {
+          "fact": {
+            "line": 2548,
+            "path": "claude-agent-sdk/sdk.d.ts",
+            "text": "    tool_name: string;"
+          },
+          "field": "tool_name",
+          "type": "string"
+        },
+        {
+          "fact": {
+            "line": 2549,
+            "path": "claude-agent-sdk/sdk.d.ts",
+            "text": "    tool_input: unknown;"
+          },
+          "field": "tool_input",
+          "type": "unknown"
+        },
+        {
+          "fact": {
+            "line": 2550,
+            "path": "claude-agent-sdk/sdk.d.ts",
+            "text": "    tool_use_id: string;"
+          },
+          "field": "tool_use_id",
+          "type": "string"
+        }
+      ],
+      "output": [
+        {
+          "facts": [
+            {
+              "line": 2554,
+              "path": "claude-agent-sdk/sdk.d.ts",
+              "text": "    hookEventName: 'PreToolUse';"
+            },
+            {
+              "line": 2555,
+              "path": "claude-agent-sdk/sdk.d.ts",
+              "text": "    permissionDecision?: HookPermissionDecision;"
+            },
+            {
+              "line": 2556,
+              "path": "claude-agent-sdk/sdk.d.ts",
+              "text": "    permissionDecisionReason?: string;"
+            },
+            {
+              "line": 879,
+              "path": "claude-agent-sdk/sdk.d.ts",
+              "text": "export declare type HookPermissionDecision = 'allow' | 'deny' | 'ask' | 'defer';"
+            },
+            {
+              "line": 4771,
+              "path": "claude-agent-sdk/sdk.d.ts",
+              "text": " * Emitted when a tool call is auto-denied without an interactive permission prompt (e.g. auto-mode classifier, dontAsk mode, headless-agent auto-deny, or a deny rule). With a permission prompt surface (stdio/SDK canUseTool), the 'ask' path surfaces via a can_use_tool control_request and this event covers the 'deny' short-circuit. Without one (bare -p / SDK query() with no canUseTool), 'ask' decisions are terminal, so this event also covers those implicit denials. Best-effort advisory: in rare races a denial can book without a frame or a frame can lack a booking twin — result.permission_denials is the authoritative record. Denials that resolve before canUseTool runs — PreToolUse hook denies, and deny-rule overrides of hook allow/ask decisions — are not covered here, and neither is the MCP --permission-prompt-tool surface (the prompt tool is the host there)."
+            }
+          ],
+          "json": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"Blocked by safety policy\"}}",
+          "use": "Refuses a tool call with a reason the model reads via hookSpecificOutput permissionDecision deny (resolves before canUseTool runs, so deny still applies even in bypassPermissions mode)"
+        },
+        {
+          "facts": [
+            {
+              "line": 8377,
+              "path": "claude-agent-sdk/sdk.d.ts",
+              "text": "    decision?: 'approve' | 'block';"
+            },
+            {
+              "line": 8383,
+              "path": "claude-agent-sdk/sdk.d.ts",
+              "text": "    reason?: string;"
+            }
+          ],
+          "json": "{\"decision\":\"block\",\"reason\":\"Tool execution rejected by policy\"}",
+          "use": "Refuses a tool call with a reason the model reads via top-level decision block and reason"
+        },
+        {
+          "facts": [
+            {
+              "line": 2540,
+              "path": "claude-agent-sdk/sdk.d.ts",
+              "text": "     * Same contract as PreToolUse: allow proceeds (skipping the interactive cache-miss confirm), deny cancels the switch, ask asks the user to confirm (a headless session refuses instead)"
+            },
+            {
+              "line": 2555,
+              "path": "claude-agent-sdk/sdk.d.ts",
+              "text": "    permissionDecision?: HookPermissionDecision;"
+            }
+          ],
+          "json": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"ask\",\"permissionDecisionReason\":\"Confirmation required\"}}",
+          "use": "PreToolUse ask decision asks the user to confirm (a headless session refuses instead)"
+        }
+      ]
+    },
+    {
+      "event": "Stop",
+      "input": [
+        {
+          "fact": {
+            "line": 168,
+            "path": "claude-agent-sdk/sdk.d.ts",
+            "text": "    session_id: string;"
+          },
+          "field": "session_id",
+          "type": "string"
+        },
+        {
+          "fact": {
+            "line": 169,
+            "path": "claude-agent-sdk/sdk.d.ts",
+            "text": "    transcript_path: string;"
+          },
+          "field": "transcript_path",
+          "type": "string"
+        },
+        {
+          "fact": {
+            "line": 170,
+            "path": "claude-agent-sdk/sdk.d.ts",
+            "text": "    cwd: string;"
+          },
+          "field": "cwd",
+          "type": "string"
+        },
+        {
+          "fact": {
+            "line": 174,
+            "path": "claude-agent-sdk/sdk.d.ts",
+            "text": "    prompt_id?: string;"
+          },
+          "field": "prompt_id",
+          "type": "string | undefined"
+        },
+        {
+          "fact": {
+            "line": 175,
+            "path": "claude-agent-sdk/sdk.d.ts",
+            "text": "    permission_mode?: string;"
+          },
+          "field": "permission_mode",
+          "type": "string | undefined"
+        },
+        {
+          "fact": {
+            "line": 179,
+            "path": "claude-agent-sdk/sdk.d.ts",
+            "text": "    agent_id?: string;"
+          },
+          "field": "agent_id",
+          "type": "string | undefined"
+        },
+        {
+          "fact": {
+            "line": 183,
+            "path": "claude-agent-sdk/sdk.d.ts",
+            "text": "    agent_type?: string;"
+          },
+          "field": "agent_type",
+          "type": "string | undefined"
+        },
+        {
+          "fact": {
+            "line": 187,
+            "path": "claude-agent-sdk/sdk.d.ts",
+            "text": "    effort?: {"
+          },
+          "field": "effort",
+          "type": "{ level: string } | undefined"
+        },
+        {
+          "fact": {
+            "line": 8306,
+            "path": "claude-agent-sdk/sdk.d.ts",
+            "text": "    hook_event_name: 'Stop';"
+          },
+          "field": "hook_event_name",
+          "type": "'Stop'"
+        },
+        {
+          "fact": {
+            "line": 8307,
+            "path": "claude-agent-sdk/sdk.d.ts",
+            "text": "    stop_hook_active: boolean;"
+          },
+          "field": "stop_hook_active",
+          "type": "boolean"
+        },
+        {
+          "fact": {
+            "line": 8311,
+            "path": "claude-agent-sdk/sdk.d.ts",
+            "text": "    last_assistant_message?: string;"
+          },
+          "field": "last_assistant_message",
+          "type": "string | undefined"
+        },
+        {
+          "fact": {
+            "line": 8315,
+            "path": "claude-agent-sdk/sdk.d.ts",
+            "text": "    background_tasks?: BackgroundTaskSummary[];"
+          },
+          "field": "background_tasks",
+          "type": "BackgroundTaskSummary[] | undefined"
+        },
+        {
+          "fact": {
+            "line": 8319,
+            "path": "claude-agent-sdk/sdk.d.ts",
+            "text": "    session_crons?: SessionCronSummary[];"
+          },
+          "field": "session_crons",
+          "type": "SessionCronSummary[] | undefined"
+        }
+      ],
+      "output": [
+        {
+          "facts": [
+            {
+              "line": 8325,
+              "path": "claude-agent-sdk/sdk.d.ts",
+              "text": " * Hook-specific output for the Stop event. additionalContext is non-error feedback delivered to the model; the conversation continues so the model can act on it."
+            },
+            {
+              "line": 8328,
+              "path": "claude-agent-sdk/sdk.d.ts",
+              "text": "    hookEventName: 'Stop';"
+            },
+            {
+              "line": 8329,
+              "path": "claude-agent-sdk/sdk.d.ts",
+              "text": "    additionalContext?: string;"
+            }
+          ],
+          "json": "{\"hookSpecificOutput\":{\"hookEventName\":\"Stop\",\"additionalContext\":\"Task incomplete: please continue and run the remaining checks.\"}}",
+          "use": "Makes the model carry on after it stops with non-error feedback delivered via hookSpecificOutput additionalContext so the conversation continues and the model acts on it"
+        },
+        {
+          "facts": [
+            {
+              "line": 8374,
+              "path": "claude-agent-sdk/sdk.d.ts",
+              "text": "    continue?: boolean;"
+            },
+            {
+              "line": 8377,
+              "path": "claude-agent-sdk/sdk.d.ts",
+              "text": "    decision?: 'approve' | 'block';"
+            },
+            {
+              "line": 8383,
+              "path": "claude-agent-sdk/sdk.d.ts",
+              "text": "    reason?: string;"
+            }
+          ],
+          "json": "{\"decision\":\"block\",\"reason\":\"Verification required before ending the session\"}",
+          "use": "Blocks stopping and provides reason for the model to continue via top-level decision block and reason"
+        }
+      ]
+    }
+  ],
+  "unfinished": [
+    "Runtime implementation in JavaScript files of how bypassPermissions interacts specifically when a hook returns permissionDecision: 'ask' (whether headless auto-refuses or prompt is bypassed) could not be checked due to reaching the 12 tool call limit."
+  ]
+}
