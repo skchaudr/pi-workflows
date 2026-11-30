@@ -20,8 +20,8 @@ Expected if hooks work: the `Cargo.toml` read is refused with the reason, the mo
 
 ## Result (live, 2026-11-29 17:10, one Flash call, 4 s)
 
-`run.out` is the tab's output, `probe.events.jsonl` the full ACP stream, `hook-calls.jsonl` the
-hook's own log.
+In `run1-deny/`: `run.out` is the tab's output, `probe.events.jsonl` the full ACP stream,
+`hook-calls.jsonl` the hook's own log.
 
 1. **Location:** only `<checkout>/.agents/hooks.json` loaded (both calls logged as `workspace`).
    The plugin in `~/.gemini/pi-workflows-agy/builtin/plugins/` stayed on disk but never ran.

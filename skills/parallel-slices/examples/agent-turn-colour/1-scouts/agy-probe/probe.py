@@ -1,7 +1,8 @@
 """One-prompt probe of agy's tool permissions over ACP, before agy runs as a workflow step.
 
 Starts `agy acp --sandbox --app-data-dir pi-workflows-agy` (settings in ~/.gemini/pi-workflows-agy/),
-sends one prompt, prints every event as it arrives, denies every permission request and counts it,
+sends one prompt, prints every event as it arrives, denies every permission request and counts it
+(with PROBE_ALLOW_READS=1 it allows reads inside the checkout),
 and cancels the turn after MAX_TOOL_CALLS tool calls or TIMEOUT_S seconds. Writes the full event
 log to probe.events.jsonl and a summary to probe.summary.json beside this file.
 
@@ -56,9 +57,14 @@ def handle(msg):
     if method == "session/request_permission":
         call = msg["params"].get("toolCall", {})
         summary["permission_requests"].append(call.get("title"))
-        show("PERMISSION", f"denied: {call.get('title')}")
-        reject = next((o for o in msg["params"].get("options", []) if o.get("kind", "").startswith("reject")), None)
-        outcome = {"outcome": "selected", "optionId": reject["optionId"]} if reject else {"outcome": "cancelled"}
+        # PROBE_ALLOW_READS=1: allow a read whose every location is inside the checkout; deny the rest.
+        paths = [loc.get("path", "") for loc in call.get("locations") or []]
+        inside = paths and all(os.path.realpath(p).startswith(os.path.realpath(cwd) + os.sep) for p in paths)
+        allow = os.environ.get("PROBE_ALLOW_READS") == "1" and call.get("kind") == "read" and inside
+        show("PERMISSION", f"{'allowed' if allow else 'denied'}: {call.get('title')}")
+        wanted = "allow_once" if allow else "reject"
+        choice = next((o for o in msg["params"].get("options", []) if o.get("kind", "").startswith(wanted)), None)
+        outcome = {"outcome": "selected", "optionId": choice["optionId"]} if choice else {"outcome": "cancelled"}
         send({"jsonrpc": "2.0", "id": msg["id"], "result": {"outcome": outcome}})
     elif method == "session/update":
         update = msg["params"]["update"]
