@@ -15,5 +15,7 @@
     "package-lock.json",
     "archive/",
     "task-scripts/",
+    // Worked examples keep prompts, returns and usage records exactly as sent and received.
+    "skills/parallel-slices/examples/",
   ],
 }

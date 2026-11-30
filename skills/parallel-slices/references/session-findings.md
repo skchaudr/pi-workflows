@@ -7,17 +7,17 @@ Measured 2026-11-28 from the user's stored agent sessions.
 Eight long Claude Code sessions (the ones with the most commits), their 188 subagents, and one slice batch inside one of
 them. Costs are at API list prices, not what was paid.
 
-| | Lead session writes it | Tool-using subagents | One slice batch (9 slices) |
-| :--- | ---: | ---: | ---: |
-| Code lines | 6,574 | 15,747 | 9,767 |
-| Time | 40.5 active hours | 9.6 subagent-hours | 28.3 minutes: 3.7 generating, 24.6 wiring |
-| Code lines per hour | 162 | 1,634 | about 20,700 |
-| Cost | $460 | $158 | at most $1.53 for the generation |
-| Cost per code line | $0.07 | $0.01 | under $0.001 |
-| Tool calls per 100 code lines | 66 | 30 | 0 for the writing |
-| Context the writer carries | about 172,000 tokens (median) | built during its run | 4,000 to 17,000 tokens in per slice |
-| Code commits with a failed check | 15 of 76 | 5 of 22 | 6 of 12 |
-| Code commits followed by the user's pushback | 28 of 76 | 4 of 22 | 1 of 12 |
+|                                              |        Lead session writes it | Tool-using subagents |                One slice batch (9 slices) |
+| :------------------------------------------- | ----------------------------: | -------------------: | ----------------------------------------: |
+| Code lines                                   |                         6,574 |               15,747 |                                     9,767 |
+| Time                                         |             40.5 active hours |   9.6 subagent-hours | 28.3 minutes: 3.7 generating, 24.6 wiring |
+| Code lines per hour                          |                           162 |                1,634 |                              about 20,700 |
+| Cost                                         |                          $460 |                 $158 |          at most $1.53 for the generation |
+| Cost per code line                           |                         $0.07 |                $0.01 |                              under $0.001 |
+| Tool calls per 100 code lines                |                            66 |                   30 |                         0 for the writing |
+| Context the writer carries                   | about 172,000 tokens (median) | built during its run |       4,000 to 17,000 tokens in per slice |
+| Code commits with a failed check             |                      15 of 76 |              5 of 22 |                                   6 of 12 |
+| Code commits followed by the user's pushback |                      28 of 76 |              4 of 22 |                                   1 of 12 |
 
 - Of the lead sessions' $460, $357 is writing the conversation to the cache and reading it back; $103 is output.
 - The same three steps in each: look, write, check. The lead looks again before every commit and carries everything into

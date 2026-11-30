@@ -202,6 +202,7 @@ describe("Pi package resources", () => {
     );
 
     expect(links).toEqual([
+      "references/session-findings.md",
       "references/runs.md",
       "references/slice-template.md",
       "references/review-brief.md",

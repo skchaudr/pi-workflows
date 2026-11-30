@@ -12,11 +12,11 @@ You coordinate: prepare contracts, send independent text-only requests, then rev
 
 Propose slices before you start writing, or before you brief a subagent, when the work is mostly new files whose public names, inputs and outputs you can write down now. The user should not have to ask; in past sessions the most repeated complaint about this workflow is that nobody proposed it and the work went to the lead's own edits or to tool-using subagents.
 
-| Who writes the code | Code lines per hour | Cost per code line |
-| :--- | ---: | ---: |
-| The lead session, in its own edits | 162 | $0.07 |
-| Tool-using subagents | 1,634 | $0.01 |
-| One slice batch, wiring included | about 20,700 | under $0.001 for the generation |
+| Who writes the code                | Code lines per hour |              Cost per code line |
+| :--------------------------------- | ------------------: | ------------------------------: |
+| The lead session, in its own edits |                 162 |                           $0.07 |
+| Tool-using subagents               |               1,634 |                           $0.01 |
+| One slice batch, wiring included   |        about 20,700 | under $0.001 for the generation |
 
 Measured on eight long Claude Code sessions and one nine-slice batch; [what the sessions show](references/session-findings.md) has the sources and the limits of these numbers. The lead pays for its whole conversation on every call, so its own edits are the dearest way to produce a new file.
 
