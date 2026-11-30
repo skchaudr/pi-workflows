@@ -32,7 +32,7 @@ Coordinator picks (fixed; do not reopen):
    (`node_modules/acpx/dist/queue-owner-runtime-*.js`, `assignClaudeCodeOptions`).
 2. acpx already limits a Claude session to the `project` and `local` settings sources (the
    operator's `~/.claude` settings are not loaded); leave that alone.
-3. One gate class serves both harnesses; only the hook payload and output formats differ.
+3. One gate class serves both harnesses; the hook payload and output formats differ, and so do the tool names (`Bash` with `command` for Claude, `run_command` with `CommandLine` for agy), so the gate takes a tool vocabulary per harness.
 4. Keep the allowlist in the session for `claude` as today; the hook refuses before Claude's own
    permission check runs.
 5. Bypass-permissions behaviour is out of scope (a separate packet).

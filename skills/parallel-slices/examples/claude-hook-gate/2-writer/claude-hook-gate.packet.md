@@ -9,9 +9,12 @@ piw:src/server/acpx-executor.ts#L215-400
 piw:src/server/acpx-executor.ts#L534-569
 piw:src/server/acpx-executor.ts#L642-672
 piw:src/server/acpx-agy-hook.ts#L1-61
-piw:src/server/agy-step-gate.ts#L1-105
+piw:src/server/agy-step-gate.ts#L1-285
 piw:test/acpx-executor.test.ts#L183-269
 piw:test/acpx-executor.test.ts#L731-919
+piw:test/agy-step-gate.test.ts#L1-106
+piw:test/agent-routing.test.ts#L66-95
+piw:docs/WORKFLOWS.md#L312-340
 
 SPEC:
 Ownership:
@@ -19,8 +22,11 @@ Ownership:
 - `src/server/acpx-executor.ts`: `CLAUDE_HOOK_SCRIPT_PATH` constant, `HARNESS` entry for `claude`, `AcpxStepExecutor.runAgentStep`, `AcpxStep.drive`, `AcpxStep.runTurn`, `AcpxStep.hookCall`, and new helper `installClaudeHook`.
 - `src/server/acpx-claude-hook.ts`: new standalone command hook script for Claude steps.
 - `test/acpx-executor.test.ts`: `makeRequest` helper fixture, existing `claude` routing tests, replacement of `gives claude no gate and writes no hook` and the negative `maxToolCalls` test, and new tests in `describe("AcpxStepExecutor on claude")`.
-- Do NOT edit `src/server/agy-step-gate.ts`: `AgyStepGate` serves both harnesses without modification (coordinator pick 3).
-- Do NOT edit `src/server/acpx-agy-hook.ts` or `test/agy-step-gate.test.ts`.
+- `src/server/agy-step-gate.ts`: one gate class still serves both harnesses (coordinator pick 3), but it takes a tool vocabulary per harness (see "The gate's tool vocabulary"). agy's behavior and wording stay exactly as they are.
+- `test/agy-step-gate.test.ts`: the existing tests stay and must pass unchanged; add Claude-vocabulary tests.
+- `test/agent-routing.test.ts`: lines 77-86 assert that `claude` with `maxToolCalls` is refused; change them to accept it and to require it.
+- `docs/WORKFLOWS.md`: the agent-step paragraph (lines 312-340) says `maxToolCalls` is "refused on claude, whose allowed tools run without asking", and the rejected-at-load list says `maxToolCalls` on any other step; rewrite both for `claude` and describe the settings-file hook.
+- Do NOT edit `src/server/acpx-agy-hook.ts`.
 - Do NOT edit `src/server/acpx-submission-channel.ts` or `src/server/acpx-submit-mcp.ts`.
 - Bypass-permissions behavior is out of scope (coordinator pick 5).
 
@@ -77,6 +83,19 @@ The Settings-File Lifecycle (`.claude/settings.local.json`):
 - When already holds hooks:
   - Merged alongside user's existing hooks; `originalContent` restoration guarantees byte-for-byte rollback on teardown.
 
+The gate's tool vocabulary (agy and Claude name tools differently; today the gate knows only agy's, so a `Bash` call would be refused as "not available in this step" and the read-only command list could never apply to Claude):
+
+| | agy | claude |
+| :--- | :--- | :--- |
+| command tool | `run_command` | `Bash` |
+| command argument | `CommandLine` | `command` |
+| working-directory argument | `Cwd` | none; Bash runs in the step's folder |
+| allowlist entry for a command prefix | `run_command(<prefix>)` | `Bash(<prefix>)` |
+| path-bearing arguments | `Path`, `AbsolutePath`, `SearchPath`, `Cwd` | `file_path`, `path`, `notebook_path` (the existing key pattern `(path|file|dir|directory|cwd)$` already matches them) |
+
+- Add a vocabulary parameter to the `AgyStepGate` constructor, defaulting to agy's, holding the command tool name, the command argument, the working-directory argument and the entry pattern. `problemWith`, `available`, `describeCall` and the entry parsing in the constructor use it; the literals `run_command` and `CommandLine` appear nowhere else in the gate. Refusal and push-back wording is unchanged except that it names the harness's own command tool.
+- Session rule translation, `claude` only: the session still gets `allowedTools` (pick 4). Claude reads the rule `Bash(rg)` as exactly the command `rg`, so the step passes each `Bash(<prefix>)` entry to the session as `Bash(<prefix>:*)`; otherwise Claude's own check refuses `rg -n foo` after the hook allowed it. Make this a small pure function with unit tests. It rests on how Claude matches rules and needs one live check before it is trusted: a Haiku step with `Bash(rg)` allowed runs `rg -n x <file>`. Say in the packet's acceptance that this check is required.
+
 Representation Guidance:
 - In `src/workflows/schema.ts`:
   - Add `"claude"` to `TOOL_CALL_COUNTING_AGENTS`: `export const TOOL_CALL_COUNTING_AGENTS: readonly HarnessControlledAgent[] = ["claude", "agy"];`.
@@ -94,6 +113,7 @@ Representation Guidance:
     - Detect Claude payloads (`hook.hook_event_name !== undefined` or `this.options.agent === "claude"`).
     - For Claude `PreToolUse`: extract `tool_name` and `tool_input`. Call `gate.preToolUse(tool_name, tool_input)`. If allow, return `{ ok: true, text: "{}" }`. If refuse, return `{ ok: true, text: JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: decision.reason } }) }`.
     - For Claude `Stop`: call `gate.stop(this.accepted !== undefined, this.request.contract.requestId)`. If `continueTurn`, return `{ ok: true, text: JSON.stringify({ decision: "block", reason: decision.reason }) }`. If not, return `{ ok: true, text: "{}" }`.
+  - In `src/server/acpx-executor.ts` `runAgentStep`: construct the gate with Claude's vocabulary for `claude` and agy's for `agy`.
   - Implement `installClaudeHook(cwd: string, argv: string[])`:
     - Implements the lifecycle detailed above, returning an async cleanup function.
 - In `src/server/acpx-claude-hook.ts`:
@@ -101,6 +121,8 @@ Representation Guidance:
   - Implement the fallback when `ask()` returns `undefined`: if `payload.hook_event_name === "PreToolUse"`, write `hookSpecificOutput` deny JSON; otherwise write `"{}\n"`.
 
 Tests:
+- In `test/agy-step-gate.test.ts`, a Claude-vocabulary group: `Bash` with `command: "rg -n x src"` is allowed under `Bash(rg)`; `git push` is refused with a reason naming the allowed prefixes; `rg x | head` is refused when `head` is not listed; a redirect and a command substitution are refused; `Bash` is refused when only `Read` is listed, and the reason names `Bash`, not `run_command`; `Read` with a `file_path` outside the folder is refused; `Grep` with a `path` inside is allowed; the call limit counts `Bash` and `Read` calls together. The existing agy tests are not edited.
+- The session-rule translation: `Bash(rg)` becomes `Bash(rg:*)`, `Read` and `mcp__workflow__workflow` pass through unchanged, and an entry already ending in `:*` is not doubled.
 - In `test/acpx-executor.test.ts`:
   - In `makeRequest()` helper: add `maxToolCalls: 10` to `contract` so default tests for `claude` satisfy schema validation.
   - Update existing test `refuses agy without maxToolCalls and claude with it, starting nothing`:
@@ -123,7 +145,10 @@ piw:src/server/acpx-executor.ts#L215-400: covers AcpxStep methods drive, runTurn
 piw:src/server/acpx-executor.ts#L534-569: covers AcpxStep teardown (`close`, where `removeHook` runs).
 piw:src/server/acpx-executor.ts#L642-672: covers installAgyHook and shellQuote as anchor and implementation reference for installClaudeHook.
 piw:src/server/acpx-agy-hook.ts#L1-61: complete standalone hook script as structural template for src/server/acpx-claude-hook.ts.
-piw:src/server/agy-step-gate.ts#L1-105: covers AgyStepGate class, constructor, preToolUse, stop, and decision types used by the hook handler.
+piw:src/server/agy-step-gate.ts#L1-285: the whole gate: constructor, preToolUse, stop, problemWith, commandProblem, available, describeCall and callPaths, which hold the agy-only tool names to generalise.
+piw:test/agy-step-gate.test.ts#L1-106: the existing gate tests, which stay unchanged, as the pattern for the Claude-vocabulary group.
+piw:test/agent-routing.test.ts#L66-95: the routing tests that assert claude refuses maxToolCalls.
+piw:docs/WORKFLOWS.md#L312-340: the agent-step documentation that says claude refuses maxToolCalls.
 piw:test/acpx-executor.test.ts#L183-269: covers makeRequest helper and base Claude executor tests that require maxToolCalls.
 piw:test/acpx-executor.test.ts#L731-919: covers existing agy hook test patterns and the negative claude gate assertions to update.
 
