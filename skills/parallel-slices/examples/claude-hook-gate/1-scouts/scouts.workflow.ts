@@ -34,11 +34,11 @@ const RULES = [
   "- Prefer one `rg -n` search over many file reads; the .js and .d.ts files are large.",
   "- Quote each cited line exactly as it appears in the file, with its line number.",
   "- When you have the answer, or the calls run out, submit what you have and list what you could not finish in `unfinished`.",
-  "- Fill in `debrief`: each tool call you made and why, anything you found that was not asked for, and what you would cut next time.",
+  "- Fill in `debrief`: each tool call you made, why, and what it returned (including searches that found nothing), anything you found that was not asked for, and what you would cut next time. A later scout reads this to avoid repeating your dead ends.",
 ].join("\n");
 
 const FACT = `{ "path": "path inside this folder", "line": 123, "text": "the exact line" }`;
-const DEBRIEF = `{ "calls": [{ "call": "what you ran", "why": "reason" }], "noticed": ["found but not asked for"], "cut": ["what you would skip next time"] }`;
+const DEBRIEF = `{ "calls": [{ "call": "what you ran", "why": "reason", "result": "what it returned, or nothing found" }], "noticed": ["found but not asked for"], "cut": ["what you would skip next time"] }`;
 
 const ROUTES = [
   "You are answering one factual question about the code in the current folder: claude-agent-acp 0.76.0 (claude-agent-acp/dist/, compiled JavaScript) and the Claude agent SDK typings it uses (claude-agent-sdk/sdk.d.ts).",
