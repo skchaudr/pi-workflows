@@ -12,7 +12,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 PIW = HERE.parents[4]
-GROK = Path("/Volumes/Mini-SSD/offload/repos/grok-build")
+# The generator and the example packets are copies of the grok-build task-scripts, kept here so this runs on any machine.
+GROK = HERE / "vendor" / "grok-build"
 _s = importlib.util.spec_from_file_location(
     "gen", GROK / "task-scripts/acpx-disclosure-review/packetgen-v2/gen-tasks.py"
 )
