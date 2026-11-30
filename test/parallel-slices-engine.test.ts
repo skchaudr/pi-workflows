@@ -181,6 +181,51 @@ describe("parallel-slices engine", () => {
     expect(bad.stderr).toContain("must not carry a line range");
   });
 
+  it("reads a returned file block whether or not the model adds an end marker", () => {
+    const script = [
+      "import importlib.util, json, sys",
+      "spec = importlib.util.spec_from_file_location('slices', sys.argv[1])",
+      "mod = importlib.util.module_from_spec(spec)",
+      "spec.loader.exec_module(mod)",
+      "print(json.dumps(mod.split_files(sys.stdin.read())))",
+    ].join("\n");
+    const parse = (text: string) =>
+      JSON.parse(
+        spawnSync("python3", ["-c", script, engine], { encoding: "utf8", input: text }).stdout,
+      ) as Record<string, string>;
+    const fence = "`".repeat(3);
+    const block = `=== FILE: a.md ===\n${fence}markdown\nline one\n${fence}`;
+    const second = `=== FILE: b.md ===\n${fence}\ntwo\n${fence}`;
+
+    expect(parse(block)).toEqual({ "a.md": "line one" });
+    expect(parse(`${block}\n=== END OF FILE ===`)).toEqual({ "a.md": "line one" });
+    expect(parse(`${block}\n=== END OF FILE ===\n\n${second}`)).toEqual({
+      "a.md": "line one",
+      "b.md": "two",
+    });
+    expect(parse(`${block}\nstray text`)).toEqual({});
+  });
+
+  it("refuses to replay the events file the run would rewrite", async () => {
+    const file = await tasksFile("r:big.ts#L1-10");
+    const events = path.join(dir, "tasks_out", "_returns", "a.events.jsonl");
+    await fs.mkdir(path.dirname(events), { recursive: true });
+    await fs.writeFile(events, "keep me\n");
+
+    const result = spawnSync(
+      "python3",
+      [engine, "acp", file, "--only", "a", "--replay-events", events],
+      {
+        encoding: "utf8",
+        env: { ...process.env, SLICES_STATE_DIR: stateDir },
+      },
+    );
+
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("is the file this run would rewrite");
+    expect(await fs.readFile(events, "utf8")).toBe("keep me\n");
+  });
+
   it("check refuses a context entry over the cap", async () => {
     const result = run(["check", await tasksFile("r:big.ts")]);
     expect(result.status).toBe(1);

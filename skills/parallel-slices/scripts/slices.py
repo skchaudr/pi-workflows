@@ -36,7 +36,7 @@ DEFAULT_SYSTEM = (
 )
 ENTRY_RE = re.compile(r"^(?P<label>[A-Za-z0-9_-]+):(?P<rel>[^#]+?)(?:#L(?P<a>\d+)-(?P<b>\d+))?$")
 FILE_RE = re.compile(
-    r"^=== FILE: (?P<path>[^\n]+?) ===[ \t]*\n```[a-zA-Z0-9_-]*[ \t]*\n(?P<body>[\s\S]*?)\n```[ \t]*(?=\n+=== FILE: |\s*\Z)",
+    r"^=== FILE: (?P<path>[^\n]+?) ===[ \t]*\n```[a-zA-Z0-9_-]*[ \t]*\n(?P<body>[\s\S]*?)\n```[ \t]*(?:\n+=== END OF FILE ===[ \t]*)?(?=\n+=== FILE: |\s*\Z)",
     re.M,
 )
 
@@ -1384,6 +1384,11 @@ def cmd_acp(argv):
             replay_path = args.replay_events.resolve()
             if not replay_path.is_file():
                 fail(f"--replay-events file not found: {replay_path}")
+            if replay_path == raw_events_path.resolve():
+                fail(
+                    f"--replay-events {replay_path} is the file this run would rewrite; "
+                    "copy it elsewhere first or pass --output with another directory"
+                )
             with replay_path.open("r", encoding="utf-8") as f:
                 stream_info = process_acp_event_stream(
                     f,
