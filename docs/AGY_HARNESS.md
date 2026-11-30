@@ -39,3 +39,23 @@ One Flash prompt (`skills/parallel-slices/examples/agent-turn-colour/1-scouts/ag
 4. **Live activity** streams through `onActivity` as for Claude steps, including each allowed and rejected call.
 
 Open: how agy asks for the MCP `workflow` tool under `strict`, and whether `grep_search` and `list_dir` carry `locations`. Prompts must tell the agent that a rejected call is final and to continue or submit, since Flash stopped after its first rejection.
+
+## Hooks (read from agy's built-in docs, 2026-11-29; not run yet)
+
+An ACP permission answer carries only an outcome (allow, reject, cancel), so a rejection through
+acpx cannot tell the model why. agy's own hooks can:
+
+- `PreToolUse` (matcher regex on the tool name, e.g. `view_file|grep_search`): the command gets
+  `{toolCall: {id, name, args}, stepIdx, cwd, workspacePaths, ...}` on stdin and prints
+  `{"decision": "allow" | "deny" | "ask" | "force_ask", "reason": "..."}`. agy's docs say the reason
+  is "shown to the user/agent". `overwrite` can rewrite the call's arguments.
+- `Stop`: gets `terminationReason` (`NO_TOOL_CALL`, `MAX_INVOCATIONS`, ...) and
+  `continuationActive`; printing `{"decision": "continue", "reason": "..."}` keeps the turn going
+  and injects the reason as a system message. This is the fix for the probe's silent stop.
+- `PreInvocation`: `injectSteps` adds a system message before each model call (for example the calls
+  left).
+- Handlers are `type: "command"` only, run synchronously, default timeout 30 s.
+- Loaded from `~/.gemini/config/hooks.json` (shared by every agy on the machine),
+  `<workspace>/.agents/hooks.json` (after the folder is trusted) and enabled plugins. Not checked:
+  whether `--app-data-dir` moves any of these, and whether the model really receives a deny
+  reason.
