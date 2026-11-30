@@ -7,9 +7,10 @@ piw:src/server/acpx-executor.ts#L117-133
 piw:src/server/acpx-executor.ts#L173-213
 piw:src/server/acpx-executor.ts#L215-400
 piw:src/server/acpx-executor.ts#L534-569
+piw:src/server/acpx-executor.ts#L642-672
 piw:src/server/acpx-agy-hook.ts#L1-61
 piw:src/server/agy-step-gate.ts#L1-105
-piw:test/acpx-executor.test.ts#L208-269
+piw:test/acpx-executor.test.ts#L183-269
 piw:test/acpx-executor.test.ts#L731-919
 
 SPEC:
@@ -119,10 +120,11 @@ piw:src/server/acpx-executor.ts#L39-49: covers scriptPath and script constants a
 piw:src/server/acpx-executor.ts#L117-133: covers HARNESS and Harness type to set decidesEachCall: true for claude.
 piw:src/server/acpx-executor.ts#L173-213: covers AcpxStepExecutor.runAgentStep to route maxToolCalls and instantiate gate for claude.
 piw:src/server/acpx-executor.ts#L215-400: covers AcpxStep methods drive, runTurn, and hookCall to install hook, preserve sessionOptions, and format Claude hook output.
-piw:src/server/acpx-executor.ts#L534-569: covers installAgyHook and shellQuote as anchor and implementation reference for installClaudeHook.
+piw:src/server/acpx-executor.ts#L534-569: covers AcpxStep teardown (`close`, where `removeHook` runs).
+piw:src/server/acpx-executor.ts#L642-672: covers installAgyHook and shellQuote as anchor and implementation reference for installClaudeHook.
 piw:src/server/acpx-agy-hook.ts#L1-61: complete standalone hook script as structural template for src/server/acpx-claude-hook.ts.
 piw:src/server/agy-step-gate.ts#L1-105: covers AgyStepGate class, constructor, preToolUse, stop, and decision types used by the hook handler.
-piw:test/acpx-executor.test.ts#L208-269: covers makeRequest helper and base Claude executor tests that require maxToolCalls.
+piw:test/acpx-executor.test.ts#L183-269: covers makeRequest helper and base Claude executor tests that require maxToolCalls.
 piw:test/acpx-executor.test.ts#L731-919: covers existing agy hook test patterns and the negative claude gate assertions to update.
 
 QUESTIONS:
