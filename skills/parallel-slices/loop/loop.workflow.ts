@@ -34,7 +34,9 @@ import {
  *
  * No agent's own report is ever what an edge routes on.
  *
- * Start from grok acpx in the repository:   /flow <path>/loop.workflow.ts <what you want changed>
+ * Start from grok acpx in the repository:   /flow loop <what you want changed>
+ * (`loop` is found by name through ~/.pi/agent/workflows/loop.workflow.ts, a one-line re-export
+ * of this file; a path to this file works too.)
  * The run keeps its files under ~/.pi/agent/loop-runs/<runId>; only `integrate` touches the
  * repository. The checkout must be clean at the start, so everything uncommitted at the end is the
  * run's change. The workflow never commits: you do, with git, after review.
