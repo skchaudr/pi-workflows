@@ -1,4 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -26,17 +27,20 @@ import {
  *   write      agy Flash, no tools, turns objective + facts + excerpts into slices
  *   build      `slices acp`: one Neon call per slice, concurrent, each returns an exact edit list
  *   integrate  Claude applies the edit lists and works toward the acceptance points; its report is notes
- *   evidence   the workflow reads git itself for what changed, and runs every command check
+ *   evidence   the workflow captures the run's change as a changeset of git blobs, runs every
+ *              command check, then captures again to prove the checks saw that changeset
  *   judge      Jev, one call per judgment point and one per changed file, concurrently
  *   verdict    the workflow's rule over that evidence decides: review or blocked
- *   review     you run it end to end, then land, send notes back, or stop          (gate)
+ *   review     you approve one changeset id: run it end to end, then land, notes, or stop (gate)
  *   blocked    the rule failed: retry with notes or stop                            (gate)
  *
  * No agent's own report is ever what an edge routes on.
  *
  * Start from grok acpx in the repository:   /flow <path>/loop.workflow.ts <what you want changed>
  * The run works in its own folder under ~/.pi/agent/loop-runs/<runId>; only `integrate` and `land`
- * touch the repository, and `land` commits only files the run changed that were clean before it.
+ * touch the repository. `land` commits exactly the approved changeset through a temporary index:
+ * your staged and unstaged work is never committed, and a path you had modified before the run
+ * blocks the run if the run touched it.
  */
 
 type Input = { task: string; repo?: string };
@@ -54,15 +58,37 @@ type ScoutAnswer = { facts: Fact[]; unfinished: string[] };
 type Slice = { id: string; spec: string; context: string[] };
 type Packet = { slices: Slice[] };
 type Report = { applied: string[]; notes: string };
-export type Baseline = { head: string; dirty: Record<string, string> };
+/** A path's content as git stores it. A missing path is mode 000000 with the zero id. */
+type Blob = { mode: string; blob: string };
+export type Baseline = {
+  root: string;
+  head: string;
+  /** Every path dirty at the start, with its content written into git so it can be restored. */
+  dirty: Record<string, Blob>;
+};
+export type Entry = Blob & { path: string; diff: string };
+/** The run's change as content-addressed blobs. Verification, approval and the commit all name
+ *  `id`; `land` commits exactly these blobs on top of `head` and nothing else. */
+export type Changeset = {
+  id: string;
+  head: string;
+  headNow: string;
+  entries: Entry[];
+  /** Paths dirty before the run whose content the run changed (or reverted). */
+  overlaps: string[];
+  /** Paths the changeset cannot carry (submodules, directories). */
+  unsupported: string[];
+};
 export type Evidence = {
-  changed: Array<{ path: string; preexisting: boolean; diff: string }>;
+  changeset: Changeset;
   commands: Array<{
     id: string;
     command: string;
     exitCode: number;
     tail: string;
   }>;
+  /** The changeset id captured again after the command checks ran. */
+  afterChecks: string;
 };
 type JevAnswer = { choice: string; probabilities: Record<string, number> };
 export type Judgments = {
@@ -142,8 +168,10 @@ const choicesBlocked = defineHumanChoices({
 export default defineWorkflow({
   name: "loop",
   title: ({ input }) => `loop: ${(input as Input).task}`,
-  input: ({ input: raw }) => {
-    const value = raw as Partial<Input>;
+  input: (raw: unknown) => {
+    const value = (
+      typeof raw === "string" ? { task: raw } : raw
+    ) as Partial<Input>;
     if (typeof value?.task !== "string" || !value.task.trim()) {
       throw new Error(
         "loop needs a task: /flow loop.workflow.ts <what you want changed>",
@@ -159,16 +187,7 @@ export default defineWorkflow({
   nodes: {
     baseline: compute({
       run: ({ input, state }) => {
-        const repo = repoOf(input);
-        const head = git(repo, ["rev-parse", "HEAD"]);
-        if (head.code !== 0) {
-          throw new Error(
-            `${repo} is not a git checkout; the loop only works on git-tracked work`,
-          );
-        }
-        const dirty: Record<string, string> = {};
-        for (const p of dirtyPaths(repo)) dirty[p] = hashOf(repo, p);
-        const b: Baseline = { head: head.stdout.trim(), dirty };
+        const b = takeBaseline(repoOf(input));
         save(runDir(state.runId), "baseline.json", b);
         return b;
       },
@@ -243,7 +262,7 @@ export default defineWorkflow({
     approve: humanDecision({
       audience: "operator",
       choices: choicesApprove,
-      request: ({ outputs }) => {
+      request: ({ outputs }: { outputs: Record<string, unknown> }) => {
         const plan = outputs.plan as Plan;
         return {
           title: "Approve the run plan",
@@ -252,17 +271,17 @@ export default defineWorkflow({
             schema: "pi-workflows.decision-presentation.v1",
             summary: plan.objective,
             blocks: [
-              { kind: "section", title: "Scout questions" },
+              { kind: "section" as const, title: "Scout questions" },
               {
-                kind: "bullets",
+                kind: "bullets" as const,
                 items: plan.questions.map((q) => `${q.question} (${q.where})`),
               },
               {
-                kind: "section",
+                kind: "section" as const,
                 title: "Acceptance points (checked by the workflow)",
               },
               {
-                kind: "bullets",
+                kind: "bullets" as const,
                 items: plan.acceptance.map(
                   (a) =>
                     `${a.point} [${a.check}${a.command ? `: ${a.command}` : ""}]`,
@@ -476,7 +495,8 @@ export default defineWorkflow({
       timeoutMs: 20 * 60_000,
       effect: {
         type: "loop.build",
-        request: ({ outputs }) => outputs.write,
+        request: ({ outputs }: { outputs: Record<string, unknown> }) =>
+          outputs.write,
         recovery: "manual",
       },
       exec: ({ input, outputs, state }) => {
@@ -612,15 +632,11 @@ export default defineWorkflow({
       },
     }),
     evidence: compute({
-      run: async ({ input, outputs, state }) => {
-        const repo = repoOf(input);
-        const plan = outputs.plan as Plan;
-        const ev = collectChanges(repo, outputs.baseline as Baseline);
-        for (const a of plan.acceptance) {
-          if (a.check !== "command" || !a.command) continue;
-          const r = await runCommand(a.command, repo, 20 * 60_000);
-          ev.commands.push({ id: a.id, command: a.command, ...r });
-        }
+      run: async ({ outputs, state }) => {
+        const ev = await collectEvidence(
+          outputs.baseline as Baseline,
+          outputs.plan as Plan,
+        );
         save(runDir(state.runId), "evidence.json", ev);
         return ev;
       },
@@ -636,8 +652,9 @@ export default defineWorkflow({
           model = r.model;
           return r.answers.q as JevAnswer;
         };
+        const entries = ev.changeset.entries;
         const changes = clip(
-          ev.changed.map((c) => `### ${c.path}\n${c.diff}`).join("\n\n"),
+          entries.map((c) => `### ${c.path}\n${c.diff}`).join("\n\n"),
           JUDGE_DIFF_BUDGET,
         );
         const points = plan.acceptance
@@ -652,7 +669,7 @@ export default defineWorkflow({
               ),
             ),
           }));
-        const files = ev.changed.map(async (c) => ({
+        const files = entries.map(async (c) => ({
           path: c.path,
           ...pick(
             await ask(
@@ -690,52 +707,64 @@ export default defineWorkflow({
     review: humanDecision({
       audience: "operator",
       choices: choicesReview,
-      request: ({ outputs }) => {
+      request: ({ outputs }: { outputs: Record<string, unknown> }) => {
         const ev = outputs.evidence as Evidence;
         const judged = outputs.judge as Judgments;
         const v = outputs.verdict as Verdict;
         const report = outputs.integrate as Report;
+        const cs = ev.changeset;
         return {
           title:
             "The workflow's checks passed: run it end to end, then land it",
-          subject: { evidence: ev, judgments: judged, verdict: v },
+          subject: {
+            changeset: cs.id,
+            evidence: ev,
+            judgments: judged,
+            verdict: v,
+          },
           presentation: {
             schema: "pi-workflows.decision-presentation.v1",
-            summary: `${ev.commands.length} command checks exited 0, ${judged.points.length} points judged met, ${judged.files.length} changed files judged in scope (${judged.model}).`,
+            summary: `Changeset ${cs.id.slice(0, 12)}: ${ev.commands.length} command checks exited 0, ${judged.points.length} points judged met, ${judged.files.length} changed files judged in scope (${judged.model}). Land commits exactly this changeset; edits made after this point stay uncommitted.`,
             blocks: [
               ...(v.screen.length
                 ? [
                     {
-                      kind: "section",
+                      kind: "section" as const,
                       title: "Check these on screen yourself",
                     },
-                    { kind: "bullets", items: v.screen.map((a) => a.point) },
+                    {
+                      kind: "bullets" as const,
+                      items: v.screen.map((a) => a.point),
+                    },
                   ]
                 : []),
-              { kind: "section", title: "Command checks" },
+              { kind: "section" as const, title: "Command checks" },
               {
-                kind: "bullets",
+                kind: "bullets" as const,
                 items: ev.commands.map(
                   (c) => `${c.command}: exit ${c.exitCode}`,
                 ),
               },
-              { kind: "section", title: "Points" },
+              { kind: "section" as const, title: "Points" },
               {
-                kind: "bullets",
+                kind: "bullets" as const,
                 items: judged.points.map(
                   (p) => `${p.point}: ${p.choice} (${fmt(p.probabilities)})`,
                 ),
               },
-              { kind: "section", title: "Changed files (from git)" },
+              { kind: "section" as const, title: "The changeset (from git)" },
               {
-                kind: "bullets",
-                items: ev.changed.map(
+                kind: "bullets" as const,
+                items: cs.entries.map(
                   (c) =>
-                    `${c.path}: ${judged.files.find((f) => f.path === c.path)?.choice ?? "?"}${c.preexisting ? " (already modified before the run; land leaves it out)" : ""}`,
+                    `${c.path}${c.blob === ZERO ? " (deleted)" : ""}: ${judged.files.find((f) => f.path === c.path)?.choice ?? "?"}`,
                 ),
               },
-              { kind: "section", title: "Integrator's notes (not checked)" },
-              { kind: "paragraph", text: report.notes },
+              {
+                kind: "section" as const,
+                title: "Integrator's notes (not checked)",
+              },
+              { kind: "paragraph" as const, text: report.notes },
             ],
           },
         };
@@ -744,7 +773,7 @@ export default defineWorkflow({
     blocked: humanDecision({
       audience: "operator",
       choices: choicesBlocked,
-      request: ({ outputs }) => {
+      request: ({ outputs }: { outputs: Record<string, unknown> }) => {
         const ev = outputs.evidence as Evidence;
         const v = outputs.verdict as Verdict;
         const failed = ev.commands.filter((c) => c.exitCode !== 0);
@@ -755,13 +784,19 @@ export default defineWorkflow({
             schema: "pi-workflows.decision-presentation.v1",
             summary: `${v.failures.length} checks failed.`,
             blocks: [
-              { kind: "bullets", items: v.failures },
+              { kind: "bullets" as const, items: v.failures },
               ...failed.map((c) => ({
-                kind: "paragraph",
+                kind: "paragraph" as const,
                 text: `${c.command} (exit ${c.exitCode}):\n${c.tail}`,
               })),
-              { kind: "section", title: "Integrator's notes (not checked)" },
-              { kind: "paragraph", text: (outputs.integrate as Report).notes },
+              {
+                kind: "section" as const,
+                title: "Integrator's notes (not checked)",
+              },
+              {
+                kind: "paragraph" as const,
+                text: (outputs.integrate as Report).notes,
+              },
             ],
           },
         };
@@ -771,28 +806,18 @@ export default defineWorkflow({
       timeoutMs: 5 * 60_000,
       effect: {
         type: "git.push",
-        request: ({ outputs }) => outputs.evidence,
+        request: ({ outputs }: { outputs: Record<string, unknown> }) => ({
+          changeset: (outputs.evidence as Evidence).changeset.id,
+        }),
         recovery: "manual",
       },
-      exec: ({ input, outputs }) => {
-        const plan = outputs.plan as Plan;
-        const files = (outputs.evidence as Evidence).changed
-          .filter((c) => !c.preexisting)
-          .map((c) => c.path);
-        const message = `${(input as Input).task}\n\n${plan.objective}\n\nCo-authored-by: claude-code sonnet-5.5`;
-        return {
-          command: "sh",
-          args: [
-            "-c",
-            'git add -A -- "$@" && git commit -q -F "$MSG_FILE" && git push -q && git log --oneline -1',
-            "land",
-            ...files,
-          ],
-          cwd: repoOf(input),
-          env: { MSG_FILE: writeTemp(message) },
-        };
-      },
-      parse: (result) => ({ commit: result.stdout.trim() }),
+      exec: ({ input, outputs }) =>
+        landCommand(
+          outputs.baseline as Baseline,
+          (outputs.evidence as Evidence).changeset,
+          `${(input as Input).task}\n\n${(outputs.plan as Plan).objective}\n\nCo-authored-by: claude-code sonnet-5.5`,
+        ),
+      parse: (result) => JSON.parse(result.stdout),
     }),
     stopped: compute({ run: () => ({ stopped: true }) }),
   },
@@ -837,8 +862,22 @@ export default defineWorkflow({
  *  changed file is judged to serve the objective, and something changed. Anything else is blocked. */
 export function decide(plan: Plan, ev: Evidence, judged: Judgments): Verdict {
   const failures: string[] = [];
-  if (ev.changed.length === 0)
-    failures.push("No file in the repository changed.");
+  const cs = ev.changeset;
+  if (cs.headNow !== cs.head)
+    failures.push(
+      `HEAD moved during the run (${cs.head.slice(0, 12)} -> ${cs.headNow.slice(0, 12)}); the changeset cannot be trusted.`,
+    );
+  for (const p of cs.overlaps)
+    failures.push(
+      `${p}: was already modified before the run and the run changed it; your edits and the run's cannot be told apart.`,
+    );
+  for (const p of cs.unsupported)
+    failures.push(`${p}: is not a file the changeset can carry.`);
+  if (cs.entries.length === 0) failures.push("The run changed no file.");
+  if (ev.afterChecks !== cs.id)
+    failures.push(
+      "The command checks changed the working tree, so they did not check the changeset.",
+    );
   for (const c of ev.commands) {
     if (c.exitCode !== 0)
       failures.push(`${c.id}: \`${c.command}\` exited ${c.exitCode}`);
@@ -883,16 +922,166 @@ const FILE_QUESTION = {
   },
 };
 
-function git(repo: string, args: string[]) {
+const ZERO = "0".repeat(40);
+const MISSING: Blob = { mode: "000000", blob: ZERO };
+const LAND = path.join(HERE, "land_changeset.py");
+
+function git(repo: string, args: string[], input?: string) {
   const r = spawnSync("git", args, {
     cwd: repo,
     encoding: "utf8",
     maxBuffer: 64 << 20,
+    input,
   });
   return { code: r.status ?? 1, stdout: r.stdout ?? "" };
 }
+const gitOk = (repo: string, args: string[], input?: string) => {
+  const r = git(repo, args, input);
+  if (r.code !== 0) throw new Error(`git ${args.join(" ")} failed in ${repo}`);
+  return r.stdout.trim();
+};
 
-/** Paths git reports as modified, added, deleted or untracked, relative to the repository. */
+export function takeBaseline(repo: string): Baseline {
+  const top = git(repo, ["rev-parse", "--show-toplevel"]);
+  if (top.code !== 0)
+    throw new Error(
+      `${repo} is not a git checkout; the loop only works on git-tracked work`,
+    );
+  const root = top.stdout.trim();
+  const dirty: Record<string, Blob> = {};
+  for (const p of dirtyPaths(root)) dirty[p] = storeBlob(root, p);
+  return { root, head: gitOk(root, ["rev-parse", "HEAD"]), dirty };
+}
+
+/** The changeset id: sha256 over HEAD and each entry's mode, blob and path, in entry order.
+ *  land_changeset.py computes the same string and refuses a changeset whose id does not match. */
+export function changesetId(
+  head: string,
+  entries: Array<Blob & { path: string }>,
+) {
+  const text = [
+    head,
+    ...entries.map((e) => `${e.mode} ${e.blob} ${e.path}`),
+  ].join("\n");
+  return createHash("sha256").update(text).digest("hex");
+}
+
+/** What the run changed, as blobs written into git. A path dirty before the run counts as an
+ *  overlap when its content differs from the baseline in any way, including a revert. */
+export function captureChangeset(base: Baseline): Changeset {
+  const root = base.root;
+  const paths = [
+    ...new Set([...dirtyPaths(root), ...Object.keys(base.dirty)]),
+  ].sort();
+  const entries: Entry[] = [];
+  const overlaps: string[] = [];
+  const unsupported: string[] = [];
+  for (const p of paths) {
+    const now = storeBlob(root, p);
+    if (now.mode === "unsupported") {
+      unsupported.push(p);
+      continue;
+    }
+    const before = base.dirty[p];
+    if (before) {
+      if (!same(before, now)) overlaps.push(p);
+      continue;
+    }
+    const old = headBlob(root, base.head, p);
+    if (same(old, now)) continue;
+    entries.push({
+      path: p,
+      ...now,
+      diff: clip(blobDiff(root, old, now), FILE_DIFF_BUDGET),
+    });
+  }
+  const changes = entries.map(({ path, mode, blob }) => ({ path, mode, blob }));
+  return {
+    id: changesetId(base.head, changes),
+    head: base.head,
+    headNow: gitOk(root, ["rev-parse", "HEAD"]),
+    entries,
+    overlaps,
+    unsupported,
+  };
+}
+
+export async function collectEvidence(
+  base: Baseline,
+  plan: Plan,
+): Promise<Evidence> {
+  const changeset = captureChangeset(base);
+  const commands: Evidence["commands"] = [];
+  for (const a of plan.acceptance) {
+    if (a.check !== "command" || !a.command) continue;
+    const r = await runCommand(a.command, base.root, 20 * 60_000);
+    commands.push({ id: a.id, command: a.command, ...r });
+  }
+  return { changeset, commands, afterChecks: captureChangeset(base).id };
+}
+
+export function landCommand(base: Baseline, cs: Changeset, message: string) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "piw-land-"));
+  const csFile = path.join(dir, "changeset.json");
+  const changes = cs.entries.map(({ path, mode, blob }) => ({
+    path,
+    mode,
+    blob,
+  }));
+  fs.writeFileSync(
+    csFile,
+    JSON.stringify({ id: cs.id, head: cs.head, entries: changes }),
+  );
+  fs.writeFileSync(path.join(dir, "message.txt"), message);
+  return {
+    command: "python3",
+    args: ["-I", LAND, csFile, path.join(dir, "message.txt")],
+    cwd: base.root,
+  };
+}
+
+const same = (a: Blob, b: Blob) => a.mode === b.mode && a.blob === b.blob;
+
+/** Write the path's current content into git and return its mode and blob id. */
+function storeBlob(root: string, rel: string): Blob {
+  const abs = path.join(root, rel);
+  let st: fs.Stats;
+  try {
+    st = fs.lstatSync(abs);
+  } catch {
+    return MISSING;
+  }
+  if (st.isSymbolicLink())
+    return {
+      mode: "120000",
+      blob: gitOk(root, ["hash-object", "-w", "--stdin"], fs.readlinkSync(abs)),
+    };
+  if (!st.isFile()) return { mode: "unsupported", blob: ZERO };
+  return {
+    mode: st.mode & 0o111 ? "100755" : "100644",
+    blob: gitOk(root, ["hash-object", "-w", "--", rel]),
+  };
+}
+
+function headBlob(root: string, head: string, rel: string): Blob {
+  const line = git(root, ["ls-tree", "-z", head, "--", rel]).stdout.split(
+    "\0",
+  )[0];
+  if (!line) return MISSING;
+  const [meta] = line.split("\t");
+  const [mode, , blob] = meta.split(" ");
+  return { mode, blob };
+}
+
+function blobDiff(root: string, old: Blob, now: Blob): string {
+  const empty = gitOk(root, ["hash-object", "-w", "--stdin"], "");
+  const a = old.blob === ZERO ? empty : old.blob;
+  const b = now.blob === ZERO ? empty : now.blob;
+  const note = old.mode !== now.mode ? `mode ${old.mode} -> ${now.mode}\n` : "";
+  return note + git(root, ["diff", "--no-color", a, b]).stdout;
+}
+
+/** Paths git reports as modified, added, deleted or untracked, relative to the repository root. */
 export function dirtyPaths(repo: string): string[] {
   const entries = git(repo, [
     "status",
@@ -908,31 +1097,6 @@ export function dirtyPaths(repo: string): string[] {
     if (e[0] === "R" || e[0] === "C") i++; // the next entry is the rename's source
   }
   return paths;
-}
-
-function hashOf(repo: string, rel: string): string {
-  return fs.existsSync(path.join(repo, rel))
-    ? git(repo, ["hash-object", "--", rel]).stdout.trim()
-    : "deleted";
-}
-
-/** What the run changed: files dirty now whose content differs from the baseline. */
-export function collectChanges(repo: string, base: Baseline): Evidence {
-  const changed: Evidence["changed"] = [];
-  for (const p of dirtyPaths(repo)) {
-    if (base.dirty[p] === hashOf(repo, p)) continue;
-    const tracked =
-      git(repo, ["ls-files", "--error-unmatch", "--", p]).code === 0;
-    const diff = tracked
-      ? git(repo, ["diff", "HEAD", "--", p]).stdout
-      : git(repo, ["diff", "--no-index", "--", "/dev/null", p]).stdout;
-    changed.push({
-      path: p,
-      preexisting: p in base.dirty,
-      diff: clip(diff, FILE_DIFF_BUDGET),
-    });
-  }
-  return { changed, commands: [] };
 }
 
 function runCommand(command: string, cwd: string, timeoutMs: number) {
@@ -1006,15 +1170,6 @@ const clip = (text: string, budget: number) =>
   text.length <= budget
     ? text
     : `${text.slice(0, budget)}\n[... ${text.length - budget} more characters cut]`;
-
-function writeTemp(text: string): string {
-  const file = path.join(
-    fs.mkdtempSync(path.join(os.tmpdir(), "piw-loop-")),
-    "message.txt",
-  );
-  fs.writeFileSync(file, text);
-  return file;
-}
 
 const BUILDER_SYSTEM = `Use only the supplied packet. Do not use tools, read or write files, run commands, or dispatch other agents. Return exactly one file block with the specified path and fence language: the Markdown edit list in the format the task gives. Do not return placeholder code. Treat the attached excerpts as evidence; lines outside them are not available to you. No new dependencies.`;
 
