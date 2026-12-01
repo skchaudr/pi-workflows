@@ -2,7 +2,9 @@
  * Offline check of loop.workflow.ts, no model calls: the definition compiles and its graph
  * validates, every agent prompt renders, the facts step checks quotes and cuts excerpts, the write
  * step's validator accepts a good packet and refuses a bad range, and the build step writes a
- * slices tasks file that `slices acp --dry-run` accepts.
+ * slices tasks file that `slices acp --dry-run` accepts. Then the verification path in a real git
+ * repository: baseline, a change by "the integrator", an already-dirty file it must leave out, the
+ * command checks, and the workflow's rule deciding review or blocked from evidence alone.
  *
  *   npx tsx skills/parallel-slices/loop/check-loop.ts
  */
@@ -12,7 +14,11 @@ import os from "node:os";
 import path from "node:path";
 import { compileWorkflowDefinition } from "../../../src/workflows/composition.js";
 import { validateWorkflowDefinition } from "../../../src/workflows/graph.js";
-import workflow from "./loop.workflow.js";
+import workflow, {
+  collectChanges,
+  decide,
+  type Judgments,
+} from "./loop.workflow.js";
 
 const repo = fs.mkdtempSync(path.join(os.tmpdir(), "loop-check-repo-"));
 fs.mkdirSync(path.join(repo, "src"));
@@ -28,7 +34,11 @@ const plan = {
   questions: [
     { id: "where", question: "Where is accent defined?", where: "src" },
   ],
-  testCommand: "true",
+  acceptance: [
+    { id: "builds", point: "It builds", check: "command", command: "true" },
+    { id: "returns-two", point: "accent returns 2", check: "judgment" },
+    { id: "looks", point: "The swatch looks right", check: "screen" },
+  ],
   language: "Rust",
 };
 const scout = {
@@ -127,3 +137,112 @@ console.log(
   out.trim().split("\n").at(-1),
 );
 console.log("builder prompt:", rendered);
+
+// Verification path: a real git repository, an already-dirty file, then a change by the integrator.
+const sh = (cmd: string) =>
+  execFileSync("sh", ["-c", cmd], { cwd: repo, encoding: "utf8" });
+sh(
+  "git init -q && git add -A && git -c user.name=t -c user.email=t@t commit -qm base",
+);
+fs.writeFileSync(
+  path.join(repo, "NOTES.md"),
+  "operator's own uncommitted work\n",
+);
+const base = await nodes.baseline.run(ctx({}));
+if (!("NOTES.md" in base.dirty))
+  throw new Error("baseline missed the dirty file");
+fs.writeFileSync(
+  path.join(repo, "src/lib.rs"),
+  fs
+    .readFileSync(path.join(repo, "src/lib.rs"), "utf8")
+    .replace("{ 1 }", "{ 2 }"),
+);
+fs.writeFileSync(path.join(repo, "src/new.rs"), "pub fn added() {}\n");
+const ev = await nodes.evidence.run(ctx({ plan, baseline: base }));
+const paths = ev.changed.map((c: { path: string }) => c.path).sort();
+if (JSON.stringify(paths) !== JSON.stringify(["src/lib.rs", "src/new.rs"]))
+  throw new Error(`evidence changed files: ${JSON.stringify(paths)}`);
+if (
+  !ev.changed[0].diff.includes("+pub fn accent() -> u8 { 2 }") &&
+  !ev.changed[1].diff.includes("{ 2 }")
+)
+  throw new Error("evidence diff is missing the change");
+if (
+  !ev.changed
+    .find((c: { path: string; diff: string }) => c.path === "src/new.rs")
+    ?.diff.includes("+pub fn added")
+)
+  throw new Error("evidence diff is missing the untracked file");
+if (ev.commands.length !== 1 || ev.commands[0].exitCode !== 0)
+  throw new Error(`evidence commands: ${JSON.stringify(ev.commands)}`);
+console.log(
+  "evidence: git shows the 2 files the run changed, leaves out the already-dirty NOTES.md; command check exit 0",
+);
+
+fs.writeFileSync(
+  path.join(repo, "NOTES.md"),
+  "operator edited it again, and so did the integrator\n",
+);
+const ev2 = collectChanges(repo, base);
+if (!ev2.changed.find((c) => c.path === "NOTES.md")?.preexisting)
+  throw new Error(
+    "a file dirty before the run and touched again must be marked preexisting",
+  );
+console.log(
+  "evidence: a file dirty before the run and touched again is marked preexisting (land leaves it out)",
+);
+
+const ok = (choice: string) => ({ choice, probabilities: { [choice]: 0.9 } });
+const good: Judgments = {
+  model: "jev-test",
+  points: [{ id: "returns-two", point: "accent returns 2", ...ok("met") }],
+  files: ev.changed.map((c: { path: string }) => ({
+    path: c.path,
+    ...ok("serves"),
+  })),
+};
+const pass = decide(plan as never, ev, good);
+if (pass.next !== "review" || pass.screen.length !== 1)
+  throw new Error(`rule: ${JSON.stringify(pass)}`);
+const cases: Array<[string, Judgments, typeof ev]> = [
+  [
+    "a point judged not met",
+    { ...good, points: [{ ...good.points[0], ...ok("not_met") }] },
+    ev,
+  ],
+  [
+    "a point judged unsure",
+    { ...good, points: [{ ...good.points[0], ...ok("unsure") }] },
+    ev,
+  ],
+  [
+    "a file that weakens a check",
+    {
+      ...good,
+      files: [{ ...good.files[0], ...ok("weakens_check") }, good.files[1]],
+    },
+    ev,
+  ],
+  [
+    "a file out of scope",
+    {
+      ...good,
+      files: [good.files[0], { ...good.files[1], ...ok("out_of_scope") }],
+    },
+    ev,
+  ],
+  [
+    "a command check that exits 1",
+    good,
+    { ...ev, commands: [{ ...ev.commands[0], exitCode: 1 }] },
+  ],
+  ["nothing changed", { ...good, files: [] }, { ...ev, changed: [] }],
+];
+for (const [name, j, e] of cases) {
+  const v = decide(plan as never, e, j);
+  if (v.next !== "blocked" || v.failures.length !== 1)
+    throw new Error(`rule let through ${name}: ${JSON.stringify(v)}`);
+}
+console.log(
+  `rule: review when every check passes (1 screen point left for the operator); blocked for each of ${cases.length} single failures`,
+);

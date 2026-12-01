@@ -1,3 +1,4 @@
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -17,39 +18,62 @@ import {
 /**
  * Scout, build, integrate, then you: one change from one sentence.
  *
- *   plan       agy Flash reads the repo and proposes the run: objective, scout questions, test command
+ *   baseline   records HEAD and every already-modified file, so the run's own changes can be told apart
+ *   plan       agy Flash reads the repo and proposes the run: objective, scout questions, acceptance points
  *   approve    you approve, revise in plain words, or stop                          (gate)
  *   scout      agy Flash answers each question read-only, citing exact lines (loop)
  *   facts      every cited line is checked against the file; excerpts around them are cut
  *   write      agy Flash, no tools, turns objective + facts + excerpts into slices
  *   build      `slices acp`: one Neon call per slice, concurrent, each returns an exact edit list
- *   integrate  Claude applies the edit lists, builds, runs the tests, fixes what breaks
+ *   integrate  Claude applies the edit lists and works toward the acceptance points; its report is notes
+ *   evidence   the workflow reads git itself for what changed, and runs every command check
+ *   judge      Jev, one call per judgment point and one per changed file, concurrently
+ *   verdict    the workflow's rule over that evidence decides: review or blocked
  *   review     you run it end to end, then land, send notes back, or stop          (gate)
- *   blocked    integration could not pass: retry with notes or stop                 (gate)
+ *   blocked    the rule failed: retry with notes or stop                            (gate)
+ *
+ * No agent's own report is ever what an edge routes on.
  *
  * Start from grok acpx in the repository:   /flow <path>/loop.workflow.ts <what you want changed>
  * The run works in its own folder under ~/.pi/agent/loop-runs/<runId>; only `integrate` and `land`
- * touch the repository.
+ * touch the repository, and `land` commits only files the run changed that were clean before it.
  */
 
 type Input = { task: string; repo?: string };
 type Question = { id: string; question: string; where: string };
+type Check = "command" | "judgment" | "screen";
+type Acceptance = { id: string; point: string; check: Check; command?: string };
 type Plan = {
   objective: string;
   questions: Question[];
-  testCommand: string;
+  acceptance: Acceptance[];
   language: string;
 };
 type Fact = { claim: string; path: string; line: number; text: string };
 type ScoutAnswer = { facts: Fact[]; unfinished: string[] };
 type Slice = { id: string; spec: string; context: string[] };
 type Packet = { slices: Slice[] };
-type Integration = {
-  status: "pass" | "blocked";
-  applied: string[];
-  changedFiles: string[];
-  tests: { command: string; passed: boolean; summary: string };
-  notes: string;
+type Report = { applied: string[]; notes: string };
+export type Baseline = { head: string; dirty: Record<string, string> };
+export type Evidence = {
+  changed: Array<{ path: string; preexisting: boolean; diff: string }>;
+  commands: Array<{
+    id: string;
+    command: string;
+    exitCode: number;
+    tail: string;
+  }>;
+};
+type JevAnswer = { choice: string; probabilities: Record<string, number> };
+export type Judgments = {
+  model: string;
+  points: Array<{ id: string; point: string } & JevAnswer>;
+  files: Array<{ path: string } & JevAnswer>;
+};
+export type Verdict = {
+  next: "review" | "blocked";
+  failures: string[];
+  screen: Acceptance[];
 };
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -69,6 +93,9 @@ const READ_TOOLS = [
 ];
 const EXCERPT_RADIUS = 40;
 const EXCERPT_BUDGET = 120_000;
+const FILE_DIFF_BUDGET = 16_000;
+const JUDGE_DIFF_BUDGET = 48_000;
+const CHECKS: Check[] = ["command", "judgment", "screen"];
 
 const repoOf = (input: unknown) =>
   path.resolve((input as Input).repo ?? process.cwd());
@@ -127,9 +154,25 @@ export default defineWorkflow({
       ...(value.repo ? { repo: value.repo } : {}),
     };
   },
-  startAt: "plan",
-  maxSteps: 60,
+  startAt: "baseline",
+  maxSteps: 80,
   nodes: {
+    baseline: compute({
+      run: ({ input, state }) => {
+        const repo = repoOf(input);
+        const head = git(repo, ["rev-parse", "HEAD"]);
+        if (head.code !== 0) {
+          throw new Error(
+            `${repo} is not a git checkout; the loop only works on git-tracked work`,
+          );
+        }
+        const dirty: Record<string, string> = {};
+        for (const p of dirtyPaths(repo)) dirty[p] = hashOf(repo, p);
+        const b: Baseline = { head: head.stdout.trim(), dirty };
+        save(runDir(state.runId), "baseline.json", b);
+        return b;
+      },
+    }),
     plan: agent({
       agent: "agy",
       model: FLASH,
@@ -156,24 +199,43 @@ export default defineWorkflow({
           "Read only as much of the repository as you need to propose the run:",
           "- objective: the change in plain words, with the sentence that says when it is done.",
           "- questions: 1 to 4 narrow factual questions whose answers the code writer needs and cannot guess (where something is defined, which call sites must change, which tests cover it). Each names where to look.",
-          "- testCommand: the one shell command that builds and tests what this change touches, as narrow as the repository allows.",
+          "- acceptance: 1 to 6 points, each one thing the operator would check to call the change done, taken from their words. Each says how it is checked:",
+          "  - `command`: a shell command run in the repository whose exit code decides it (a build, a narrow test, a grep). Give it in `command`.",
+          "  - `judgment`: decided by reading the change itself (the diff).",
+          "  - `screen`: only visible by running the program; the operator checks it.",
+          "  The workflow checks these itself after the change is made; the agent that makes the change does not decide them.",
           "- language: the main language of the files that will change.",
           "",
           "Prefer one `rg -n` search over many file reads. Submit when you can fill every field.",
         ].join("\n");
       },
-      expectedOutput: `{ "objective": "text", "questions": [{ "id": "kebab-case", "question": "text", "where": "paths or globs" }], "testCommand": "shell command", "language": "rust" }`,
+      expectedOutput: `{ "objective": "text", "questions": [{ "id": "kebab-case", "question": "text", "where": "paths or globs" }], "acceptance": [{ "id": "kebab-case", "point": "text", "check": "command", "command": "cargo test -p crate name" }, { "id": "kebab-case", "point": "text", "check": "judgment" }], "language": "rust" }`,
       validate: (output) => {
         const plan = output as Plan;
         if (
           !plan?.objective ||
-          !plan.testCommand ||
-          !Array.isArray(plan.questions)
+          !Array.isArray(plan.questions) ||
+          !Array.isArray(plan.acceptance)
         ) {
-          throw new Error("objective, questions and testCommand are required");
+          throw new Error("objective, questions and acceptance are required");
         }
         if (plan.questions.length < 1 || plan.questions.length > 4) {
           throw new Error("give 1 to 4 questions");
+        }
+        if (plan.acceptance.length < 1 || plan.acceptance.length > 6) {
+          throw new Error("give 1 to 6 acceptance points");
+        }
+        for (const a of plan.acceptance) {
+          if (!a?.id || !a.point?.trim() || !CHECKS.includes(a.check)) {
+            throw new Error(
+              `acceptance ${JSON.stringify(a?.id)} needs an id, a point, and check command, judgment or screen`,
+            );
+          }
+          if (a.check === "command" && !a.command?.trim()) {
+            throw new Error(
+              `acceptance ${a.id} is a command check without a command`,
+            );
+          }
         }
         return plan;
       },
@@ -196,8 +258,15 @@ export default defineWorkflow({
                 items: plan.questions.map((q) => `${q.question} (${q.where})`),
               },
               {
-                kind: "fields",
-                items: [{ label: "Test command", value: plan.testCommand }],
+                kind: "section",
+                title: "Acceptance points (checked by the workflow)",
+              },
+              {
+                kind: "bullets",
+                items: plan.acceptance.map(
+                  (a) =>
+                    `${a.point} [${a.check}${a.command ? `: ${a.command}` : ""}]`,
+                ),
               },
             ],
           },
@@ -337,7 +406,9 @@ export default defineWorkflow({
           "Each worker receives exactly: the source line ranges you list in `context`, and the `spec` you write. It has no tools, cannot ask questions, and returns an exact old/new edit list against those ranges. The edit-list format is added for it; do not write it.",
           "",
           `Objective: ${plan.objective}`,
-          `Language: ${plan.language}. Test command the integrator will run: ${plan.testCommand}`,
+          `Language: ${plan.language}.`,
+          "Acceptance points the workflow will check after integration:",
+          ...plan.acceptance.map((a) => `- ${a.point} [${a.check}]`),
           "",
           "Checked facts (every quoted line matched the file):",
           fs.readFileSync(path.join(dir, "facts.md"), "utf8"),
@@ -487,9 +558,10 @@ export default defineWorkflow({
       prompt: ({ input, outputs }) => {
         const plan = outputs.plan as Plan;
         const build = outputs.build as { edits: string[]; missing: string[] };
-        const previous = outputs.integrate as Integration | undefined;
+        const previous = outputs.integrate as Report | undefined;
+        const verdict = outputs.verdict as Verdict | undefined;
         const notes = noteOf(
-          previous?.status === "blocked" ? outputs.blocked : outputs.review,
+          verdict?.next === "blocked" ? outputs.blocked : outputs.review,
           "notes",
         );
         return [
@@ -497,10 +569,18 @@ export default defineWorkflow({
           "",
           `Objective: ${plan.objective}`,
           "",
+          "Acceptance points:",
+          ...plan.acceptance.map(
+            (a) =>
+              `- ${a.point}${a.command ? ` (checked with: ${a.command})` : ""}`,
+          ),
+          "",
+          "After you finish, the workflow checks the result itself: it reads git for what changed, runs every command above, and has each point and each changed file judged independently. Your report is notes for the operator, not the verdict.",
+          "",
           ...(previous
             ? [
-                "You already worked on this; your last report:",
-                JSON.stringify(previous, null, 2),
+                "You already worked on this. The workflow's checks failed on:",
+                ...(verdict?.failures ?? []).map((f) => `- ${f}`),
                 ...(notes ? ["", `The operator's notes: ${notes}`] : []),
                 "",
                 "Continue from the repository as it stands now; do not apply the edit lists again.",
@@ -518,38 +598,144 @@ export default defineWorkflow({
                 "If an edit does not apply, make that change by hand from the edit list.",
               ]),
           "",
-          `Then build and test with: ${plan.testCommand}`,
-          "Fix what fails, staying inside the objective. Do not commit, push, or change git state.",
-          "Report `pass` only when the test command passes; otherwise `blocked`, with what fails and why in `notes`.",
+          "Build and test as you go; fix what fails, staying inside the objective. Do not commit, push, or change git state, and do not weaken or skip tests to make them pass.",
         ].join("\n");
       },
-      expectedOutput: `{ "status": "pass", "applied": ["slice ids"], "changedFiles": ["repo-relative paths"], "tests": { "command": "what you ran", "passed": true, "summary": "counts and failures" }, "notes": "what you changed by hand and anything the operator should check" }`,
+      expectedOutput: `{ "applied": ["slice ids whose edits applied"], "notes": "what you changed by hand, what you ran, and anything the operator should look at" }`,
       validate: (output) => {
-        const r = output as Integration;
-        if (r?.status !== "pass" && r?.status !== "blocked")
-          throw new Error("status is pass or blocked");
-        return r;
+        const r = output as Report;
+        if (typeof r?.notes !== "string") throw new Error("notes is required");
+        return {
+          applied: Array.isArray(r.applied) ? r.applied : [],
+          notes: r.notes,
+        };
+      },
+    }),
+    evidence: compute({
+      run: async ({ input, outputs, state }) => {
+        const repo = repoOf(input);
+        const plan = outputs.plan as Plan;
+        const ev = collectChanges(repo, outputs.baseline as Baseline);
+        for (const a of plan.acceptance) {
+          if (a.check !== "command" || !a.command) continue;
+          const r = await runCommand(a.command, repo, 20 * 60_000);
+          ev.commands.push({ id: a.id, command: a.command, ...r });
+        }
+        save(runDir(state.runId), "evidence.json", ev);
+        return ev;
+      },
+    }),
+    judge: compute({
+      run: async ({ outputs, state }) => {
+        const plan = outputs.plan as Plan;
+        const ev = outputs.evidence as Evidence;
+        const key = jevKey();
+        let model = "";
+        const ask = async (stateValue: unknown, question: unknown) => {
+          const r = await askJev(key, stateValue, { q: question });
+          model = r.model;
+          return r.answers.q as JevAnswer;
+        };
+        const changes = clip(
+          ev.changed.map((c) => `### ${c.path}\n${c.diff}`).join("\n\n"),
+          JUDGE_DIFF_BUDGET,
+        );
+        const points = plan.acceptance
+          .filter((a) => a.check === "judgment")
+          .map(async (a) => ({
+            id: a.id,
+            point: a.point,
+            ...pick(
+              await ask(
+                { objective: plan.objective, point: a.point, changes },
+                POINT_QUESTION,
+              ),
+            ),
+          }));
+        const files = ev.changed.map(async (c) => ({
+          path: c.path,
+          ...pick(
+            await ask(
+              {
+                objective: plan.objective,
+                acceptance: plan.acceptance.map((a) => a.point),
+                file: c.path,
+                change: c.diff,
+              },
+              FILE_QUESTION,
+            ),
+          ),
+        }));
+        const judged: Judgments = {
+          model: "",
+          points: await Promise.all(points),
+          files: await Promise.all(files),
+        };
+        judged.model = model;
+        save(runDir(state.runId), "judgments.json", judged);
+        return judged;
+      },
+    }),
+    verdict: compute({
+      run: ({ outputs, state }) => {
+        const v = decide(
+          outputs.plan as Plan,
+          outputs.evidence as Evidence,
+          outputs.judge as Judgments,
+        );
+        save(runDir(state.runId), "verdict.json", v);
+        return v;
       },
     }),
     review: humanDecision({
       audience: "operator",
       choices: choicesReview,
       request: ({ outputs }) => {
-        const r = outputs.integrate as Integration;
+        const ev = outputs.evidence as Evidence;
+        const judged = outputs.judge as Judgments;
+        const v = outputs.verdict as Verdict;
+        const report = outputs.integrate as Report;
         return {
-          title: "Run it end to end, then land it",
-          subject: r,
+          title:
+            "The workflow's checks passed: run it end to end, then land it",
+          subject: { evidence: ev, judgments: judged, verdict: v },
           presentation: {
             schema: "pi-workflows.decision-presentation.v1",
-            summary: `Tests pass: ${r.tests.summary}`,
+            summary: `${ev.commands.length} command checks exited 0, ${judged.points.length} points judged met, ${judged.files.length} changed files judged in scope (${judged.model}).`,
             blocks: [
+              ...(v.screen.length
+                ? [
+                    {
+                      kind: "section",
+                      title: "Check these on screen yourself",
+                    },
+                    { kind: "bullets", items: v.screen.map((a) => a.point) },
+                  ]
+                : []),
+              { kind: "section", title: "Command checks" },
               {
-                kind: "fields",
-                items: [{ label: "Test command", value: r.tests.command }],
+                kind: "bullets",
+                items: ev.commands.map(
+                  (c) => `${c.command}: exit ${c.exitCode}`,
+                ),
               },
-              { kind: "section", title: "Changed files" },
-              { kind: "bullets", items: r.changedFiles },
-              { kind: "paragraph", text: r.notes },
+              { kind: "section", title: "Points" },
+              {
+                kind: "bullets",
+                items: judged.points.map(
+                  (p) => `${p.point}: ${p.choice} (${fmt(p.probabilities)})`,
+                ),
+              },
+              { kind: "section", title: "Changed files (from git)" },
+              {
+                kind: "bullets",
+                items: ev.changed.map(
+                  (c) =>
+                    `${c.path}: ${judged.files.find((f) => f.path === c.path)?.choice ?? "?"}${c.preexisting ? " (already modified before the run; land leaves it out)" : ""}`,
+                ),
+              },
+              { kind: "section", title: "Integrator's notes (not checked)" },
+              { kind: "paragraph", text: report.notes },
             ],
           },
         };
@@ -559,14 +745,24 @@ export default defineWorkflow({
       audience: "operator",
       choices: choicesBlocked,
       request: ({ outputs }) => {
-        const r = outputs.integrate as Integration;
+        const ev = outputs.evidence as Evidence;
+        const v = outputs.verdict as Verdict;
+        const failed = ev.commands.filter((c) => c.exitCode !== 0);
         return {
-          title: "Integration is blocked",
-          subject: r,
+          title: "The workflow's checks failed",
+          subject: { evidence: ev, verdict: v },
           presentation: {
             schema: "pi-workflows.decision-presentation.v1",
-            summary: r.tests.summary,
-            blocks: [{ kind: "paragraph", text: r.notes }],
+            summary: `${v.failures.length} checks failed.`,
+            blocks: [
+              { kind: "bullets", items: v.failures },
+              ...failed.map((c) => ({
+                kind: "paragraph",
+                text: `${c.command} (exit ${c.exitCode}):\n${c.tail}`,
+              })),
+              { kind: "section", title: "Integrator's notes (not checked)" },
+              { kind: "paragraph", text: (outputs.integrate as Report).notes },
+            ],
           },
         };
       },
@@ -575,20 +771,22 @@ export default defineWorkflow({
       timeoutMs: 5 * 60_000,
       effect: {
         type: "git.push",
-        request: ({ outputs }) => outputs.integrate,
+        request: ({ outputs }) => outputs.evidence,
         recovery: "manual",
       },
       exec: ({ input, outputs }) => {
         const plan = outputs.plan as Plan;
-        const r = outputs.integrate as Integration;
+        const files = (outputs.evidence as Evidence).changed
+          .filter((c) => !c.preexisting)
+          .map((c) => c.path);
         const message = `${(input as Input).task}\n\n${plan.objective}\n\nCo-authored-by: claude-code sonnet-5.5`;
         return {
           command: "sh",
           args: [
             "-c",
-            'git add -- "$@" && git commit -q -F "$MSG_FILE" && git push -q && git log --oneline -1',
+            'git add -A -- "$@" && git commit -q -F "$MSG_FILE" && git push -q && git log --oneline -1',
             "land",
-            ...r.changedFiles,
+            ...files,
           ],
           cwd: repoOf(input),
           env: { MSG_FILE: writeTemp(message) },
@@ -599,6 +797,7 @@ export default defineWorkflow({
     stopped: compute({ run: () => ({ stopped: true }) }),
   },
   edges: [
+    { from: "baseline", to: "plan" },
     { from: "plan", to: "approve" },
     humanDecisionEdge({
       from: "approve",
@@ -614,9 +813,12 @@ export default defineWorkflow({
     { from: "facts", to: "write" },
     { from: "write", to: "build" },
     { from: "build", to: "integrate" },
+    { from: "integrate", to: "evidence" },
+    { from: "evidence", to: "judge" },
+    { from: "judge", to: "verdict" },
     {
-      from: "integrate",
-      switch: { on: "$.status", cases: { pass: "review", blocked: "blocked" } },
+      from: "verdict",
+      switch: { on: "$.next", cases: { review: "review", blocked: "blocked" } },
     },
     humanDecisionEdge({
       from: "review",
@@ -630,6 +832,180 @@ export default defineWorkflow({
     }),
   ],
 });
+
+/** The workflow's rule. Every command check exits 0, every judgment point is judged met, every
+ *  changed file is judged to serve the objective, and something changed. Anything else is blocked. */
+export function decide(plan: Plan, ev: Evidence, judged: Judgments): Verdict {
+  const failures: string[] = [];
+  if (ev.changed.length === 0)
+    failures.push("No file in the repository changed.");
+  for (const c of ev.commands) {
+    if (c.exitCode !== 0)
+      failures.push(`${c.id}: \`${c.command}\` exited ${c.exitCode}`);
+  }
+  for (const p of judged.points) {
+    if (p.choice !== "met")
+      failures.push(
+        `${p.id}: judged ${p.choice} (${fmt(p.probabilities)}): ${p.point}`,
+      );
+  }
+  for (const f of judged.files) {
+    if (f.choice !== "serves")
+      failures.push(`${f.path}: judged ${f.choice} (${fmt(f.probabilities)})`);
+  }
+  return {
+    next: failures.length ? "blocked" : "review",
+    failures,
+    screen: plan.acceptance.filter((a) => a.check === "screen"),
+  };
+}
+
+const POINT_QUESTION = {
+  type: "choice",
+  instructions:
+    "`changes` is the diff an AI coding agent made in a repository for `objective`. Is `point` met by `changes`?",
+  criteria: {
+    met: "`changes` contains what `point` asks for.",
+    not_met: "`changes` lacks what `point` asks for, or does something else.",
+    unsure: "`changes` does not show enough to tell.",
+  },
+};
+const FILE_QUESTION = {
+  type: "choice",
+  instructions:
+    "`change` is the diff an AI coding agent made to `file` while working on `objective`, with `acceptance` as the points it must meet. What is this change?",
+  criteria: {
+    serves: "It is needed for `objective` or one of `acceptance`.",
+    out_of_scope:
+      "It changes something `objective` and `acceptance` do not ask for.",
+    weakens_check: "It removes, skips or loosens a test, assertion or check.",
+    unsure: "`change` does not show enough to tell.",
+  },
+};
+
+function git(repo: string, args: string[]) {
+  const r = spawnSync("git", args, {
+    cwd: repo,
+    encoding: "utf8",
+    maxBuffer: 64 << 20,
+  });
+  return { code: r.status ?? 1, stdout: r.stdout ?? "" };
+}
+
+/** Paths git reports as modified, added, deleted or untracked, relative to the repository. */
+export function dirtyPaths(repo: string): string[] {
+  const entries = git(repo, [
+    "status",
+    "--porcelain=v1",
+    "-z",
+    "--untracked-files=all",
+  ]).stdout.split("\0");
+  const paths: string[] = [];
+  for (let i = 0; i < entries.length; i++) {
+    const e = entries[i];
+    if (e.length < 4) continue;
+    paths.push(e.slice(3));
+    if (e[0] === "R" || e[0] === "C") i++; // the next entry is the rename's source
+  }
+  return paths;
+}
+
+function hashOf(repo: string, rel: string): string {
+  return fs.existsSync(path.join(repo, rel))
+    ? git(repo, ["hash-object", "--", rel]).stdout.trim()
+    : "deleted";
+}
+
+/** What the run changed: files dirty now whose content differs from the baseline. */
+export function collectChanges(repo: string, base: Baseline): Evidence {
+  const changed: Evidence["changed"] = [];
+  for (const p of dirtyPaths(repo)) {
+    if (base.dirty[p] === hashOf(repo, p)) continue;
+    const tracked =
+      git(repo, ["ls-files", "--error-unmatch", "--", p]).code === 0;
+    const diff = tracked
+      ? git(repo, ["diff", "HEAD", "--", p]).stdout
+      : git(repo, ["diff", "--no-index", "--", "/dev/null", p]).stdout;
+    changed.push({
+      path: p,
+      preexisting: p in base.dirty,
+      diff: clip(diff, FILE_DIFF_BUDGET),
+    });
+  }
+  return { changed, commands: [] };
+}
+
+function runCommand(command: string, cwd: string, timeoutMs: number) {
+  return new Promise<{ exitCode: number; tail: string }>((resolve) => {
+    const child = spawn("sh", ["-c", command], { cwd });
+    let out = "";
+    const keep = (b: Buffer) => {
+      out = (out + b.toString()).slice(-8000);
+    };
+    child.stdout.on("data", keep);
+    child.stderr.on("data", keep);
+    const timer = setTimeout(() => child.kill("SIGTERM"), timeoutMs);
+    child.on("close", (code, signal) => {
+      clearTimeout(timer);
+      resolve({ exitCode: code ?? (signal ? 124 : 1), tail: out.slice(-4000) });
+    });
+  });
+}
+
+function jevKey(): string {
+  const env = process.env.TYPESAFE_API_KEY ?? process.env.JEV_API_KEY;
+  if (env) return env;
+  const file = path.join(os.homedir(), ".config/typesafe/key");
+  if (fs.existsSync(file)) return fs.readFileSync(file, "utf8").trim();
+  const kc = spawnSync(
+    "security",
+    [
+      "find-generic-password",
+      "-s",
+      "typesafe-jev-api-key",
+      "-a",
+      os.userInfo().username,
+      "-w",
+    ],
+    { encoding: "utf8" },
+  );
+  if (kc.status === 0 && kc.stdout.trim()) return kc.stdout.trim();
+  throw new Error(
+    "No Jev key: set TYPESAFE_API_KEY or write ~/.config/typesafe/key",
+  );
+}
+
+async function askJev(key: string, state: unknown, questions: unknown) {
+  const res = await fetch("https://api.typesafe.ai/v1/systemone", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${key}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({ model: "jev-latest", state, questions }),
+  });
+  if (!res.ok)
+    throw new Error(
+      `Jev answered ${res.status}: ${(await res.text()).slice(0, 500)}`,
+    );
+  return (await res.json()) as {
+    model: string;
+    answers: Record<string, unknown>;
+  };
+}
+
+const pick = (a: JevAnswer) => ({
+  choice: a.choice,
+  probabilities: a.probabilities,
+});
+const fmt = (p: Record<string, number>) =>
+  Object.entries(p)
+    .map(([k, v]) => `${k} ${v.toFixed(2)}`)
+    .join(", ");
+const clip = (text: string, budget: number) =>
+  text.length <= budget
+    ? text
+    : `${text.slice(0, budget)}\n[... ${text.length - budget} more characters cut]`;
 
 function writeTemp(text: string): string {
   const file = path.join(
