@@ -92,3 +92,5 @@ pi-workflows is in alpha. Until the repository explicitly leaves alpha:
 - Remove the superseded implementation in the same change.
 - If old local state is incompatible, fail with a clear reset instruction. Do not silently
   reinterpret or delete that state.
+
+For changes that affect what operators can see or do in Grok Build, read the workflow operator map at `~/repos/grok-build/docs/workflow-operator-map.md` on the Mini.
