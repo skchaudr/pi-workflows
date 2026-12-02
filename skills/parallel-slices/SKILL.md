@@ -35,7 +35,7 @@ Stay with hand edits for wiring, registration and fixes of some tens of lines, a
 Every cheap run followed these. Breaking one is the user's decision, raised before any send with the cost beside the baseline's.
 
 1. **Baseline first.** Read [the run ledger](references/runs.md) before writing prompts. The most recent successful run with a comparable task is the baseline: its runner, input and output per slice, and cost.
-2. **One engine.** Send with `scripts/slices.py` (`slices send`) in this skill's folder. Write a tasks file that holds only `REPOS`, `TASKS` and optionally `SYSTEM`. Do not copy, patch or replace the engine. If it lacks something, change the engine itself in the pi-workflows repository, in its own commit, and tell the user.
+2. **One engine.** Send with `scripts/slices.py` in this skill's folder: `slices acp` through acpx and agy, or `slices send` to OpenRouter (see [Dispatch](#dispatch)). Write a tasks file that holds only `REPOS`, `TASKS` and optionally `SYSTEM`. Do not copy, patch or replace the engine. If it lacks something, change the engine itself in the pi-workflows repository, in its own commit, and tell the user.
 3. **Excerpts, not whole files.** The engine refuses any context entry over 32 KB. Cut a large file to the lines the slice calls with `path#Lstart-end` and summarize the rest in the prompt. Past input was 4k–17k tokens per slice. Above twice the baseline's largest slice, get the user's OK.
 4. **Set thinking explicitly.** `--effort` is required. Use `low` for a model that bills reasoning as output unless the user chose otherwise; thinking shares `--max-tokens` with the returned file.
 5. **Estimate from real returns.** `--expect-out` is the ledger's returned size for comparable slices plus a thinking allowance. Rates come live from OpenRouter's model list and the engine prints them with the time; pass `--rates IN,OUT` only to override them or for another endpoint.
@@ -73,6 +73,25 @@ slices send TASKS.py --model <id> --effort low --expect-out <tokens> --baseline 
 `slices` is `python3 <skill>/scripts/slices.py`; use that path on a machine without the shim. Read-only, never send or write: `slices show TASKS.py <same flags>` (cost screen), `slices runs`, `slices status <run>` (per slice, from a tasks file, its `_out` dir or an index from `runs`), `slices ledger`, `slices quota` (agy's limits left; opens agy's usage panel, sends no prompt).
 
 Drop `--dry-run` to send. The engine prints the cost screen (each context entry's bytes, tokens in, estimate, multiple of the baseline) and counts down 30 s before the first request; read it and stop it with Ctrl-C if the numbers are off. Add `--only <ids>` for a pilot, retry or follow-up slice. The engine sends each slice as one completion request with no tools (Omit tools and tool execution entirely), prints the endpoint and model but never the key, retries transient errors a bounded number of times, stages returns in `<tasks>_out/` with the raw text and `<id>.usage.json`, prints one line per return with its cost and running total, plus a waiting line every 20 seconds, treats empty, cut-off and incomplete returns as failures, and exits nonzero if any slice failed. It never executes generated output. Send only context permitted for that service and no secrets. Match `SYSTEM` to the return format. A timed-out request may still be billed.
+
+### Through acpx (`slices acp`)
+
+The user prefers acpx where it is available: it runs on the agy subscription, so there is no per-token bill and no OpenRouter key. Use `slices acp` unless the user names another route or the model must be an OpenRouter one. It uses the same tasks file as `slices send`.
+
+```bash
+slices acp TASKS.py --dry-run                      # render packets under <tasks>_out/_packets, send nothing
+slices acp TASKS.py --only <id>                    # pilot one slice
+slices acp TASKS.py [--only a,b] [--rex]           # send; --rex gives each slice its own named Rex pane
+```
+
+- Defaults: `--model gemini-4-neon`, `--thought-level medium`, `--agent 'agy acp --sandbox'`, `--timeout 360`. `--model` and `--thought-level` are verified against what the agent reports; a mismatch exits 1 instead of running on another model.
+- Each slice is one `acpx exec` from its own empty scratch directory, with one prompt and no retries.
+- Any tool call, `fs/*` or `terminal/*` event rejects the slice and exits 1. A slice that used a tool is not a return.
+- Returns land in `<tasks>_out/_returns/<id>.{md,events.jsonl,usage.json}`, and the parsed files in `<tasks>_out/<repo label>/`. Nothing is written into the repository.
+- It has no cost screen, baseline multiple or countdown. Its cost is a share of agy's limits: `slices quota --run <output dir>`. It writes no line to `slices runs`; read a run with `slices status <output dir>`.
+- [The ACP runbook](references/acp-neon-runbook.md) shows a full run end to end. Its task file and paths are one past run's (the seven `acpx-piw-slices`), not a template.
+
+**Smoke run.** When the user asks for a smoke test of acpx, they mean exercising the path, not testing against it: send a few tiny slices whose only job is to prove the route works. [`examples/acpx-smoke/tasks.py`](examples/acpx-smoke/tasks.py) has three: no context, one excerpt, one shared interface pasted in the prompt. Dry-run it, send it (a smoke run is a pilot, so it needs the same authorization as any send), then read each `_returns/<id>.usage.json` and confirm the return parsed, the model and thought level matched, and no tool call was rejected. Do not integrate its files; they are throwaways. Adapt the example's slices to the thing the user wants exercised, and keep them to one tiny file each.
 
 Read every dry-run prompt in `<tasks>_out/_prompts/`, not just the sizes. Run the engine in a named tab the user can watch (for example a Rex tab), tell them its name, and leave it open. Do not pipe its output through anything that holds it until exit.
 
