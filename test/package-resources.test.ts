@@ -206,6 +206,7 @@ describe("Pi package resources", () => {
       "references/runs.md",
       "references/slice-template.md",
       "references/review-brief.md",
+      "references/acp-neon-runbook.md",
       "references/piw-lessons.md",
       "references/task-slices.md",
     ]);
