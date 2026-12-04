@@ -34,6 +34,23 @@ Return format:
 No omitted implementations, pseudocode, or extra files.
 ```
 
+For a small slice (an edit list against existing files), change three parts:
+
+```text
+Target files: <repository-relative paths the edits touch>
+
+Ownership:
+Return edits only, to the regions quoted below. Each old block must be copied
+verbatim from the quoted source and occur exactly once in its file. Do not
+touch lines outside the quoted regions. The coordinator owns <specific wiring>.
+
+Return format:
+For each edit: the file path, then the old block and the new block, each in
+its own fence. No whole files, no omitted lines inside a block.
+```
+
+Quote every region the slice edits in full, cut from the source as it is at send time.
+
 Attach complete relevant source excerpts after or before this assignment with their repository-relative paths. Label elided bodies explicitly. The worker sees only the supplied prompt, not the coordinator's tools, conversation, repository, or sibling returns.
 
 ## Coordinator's preflight

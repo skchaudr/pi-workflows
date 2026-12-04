@@ -22,6 +22,22 @@ Measured on eight long Claude Code sessions and one nine-slice batch; [what the 
 
 Stay with hand edits for wiring, registration and fixes of some tens of lines, and for work already nearly done. Where the line falls between the two is a judgement; say which you chose and why in one line.
 
+## Small and large slices
+
+A slice comes in one of two sizes. Name which one each slice is when you propose the batch; they cost differently and fail differently.
+
+| | Small slice: edit list | Large slice: code generation |
+| :-- | :-- | :-- |
+| Returns | old/new pairs against existing files; each old block copied verbatim from current source | one whole new file, usually hundreds of lines |
+| Use it for | a change spread over many sites in existing code that one contract can describe | a new module, component or test file whose public surface you can write down now |
+| Input | large next to the output: every region it edits goes in verbatim | small: the interfaces it calls, not the code around them |
+| Ledger | 2026-11-27: 6 edits, then 30, every old block matched once; 30k–47k tokens in; 3 fix rounds while integrating | 2026-12-02 (GDAD): 20 files of 64–731 lines, 2.7k–6.4k in, 166/166 tests passed with no fixes |
+| Main risk | an old block that no longer matches, or matches twice, because the source moved after the excerpt was cut | the output cap: on 2026-11-21 thinking shared the 64k cap with the file and cut off 3 of 6 returns |
+
+- Cut a small slice's excerpts from the source as it is at send time, and send it after any slice whose edits it overlaps has been applied.
+- A large slice longer than the longest whole return on record (731 lines, 25.3 KB) is untested. Pilot it, or split the file along its own seams.
+- One batch can mix both: large slices write the new files, small slices adapt the existing call sites to them, and the coordinator does the few-line wiring.
+
 ## Keep it light
 
 - You and the user design the slices. Do not hand the design to another agent that has to read the context again.
@@ -54,7 +70,9 @@ A risk you list stays in your recommendation until it is refuted on its own meri
 
 ## Design the slices
 
-- Split by ownership boundaries, not a target count. One new file per slice, one owner per file. Shared-file edits, registration and wiring belong to the coordinator.
+- Split by ownership boundaries, not a target count. A slice returns a whole new file or an edit list against existing files (see [Small and large slices](#small-and-large-slices)).
+- Several slices may edit the same file as long as their old blocks do not overlap. Two slices that need to change the same lines become one slice. The coordinator applies every edit list in one pass and checks that each old block matches exactly once before applying it.
+- The coordinator keeps the few-line wiring: registering a module, adding one action to a list, one call site. Sending a slice for a three-line change costs more in prompt than the change itself.
 - Write each assignment with [the slice template](references/slice-template.md): exact public names, signatures, imports, shared types, behavior, edge cases, tests and return format.
 - Define each shared interface once and paste the same text into every dependent prompt. A slice written against an interface not yet built or wired (for example a wire format the server does not emit yet) waits until that interface exists.
 - Check every excerpt against current source: derives, visibility, module paths, optional fields, available packages.
