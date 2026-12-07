@@ -1,0 +1,74 @@
+# Workflow Essentials
+
+The concise do/don't playbook for designing, reviewing, and running `pi-workflows` (and `acpx`) pipelines. Consolidated from [WORKFLOWS.md](WORKFLOWS.md), [DESIGN_PHILOSOPHY.md](DESIGN_PHILOSOPHY.md), [AGY_HARNESS.md](AGY_HARNESS.md), and live run lessons.
+
+---
+
+## 1. Choose the Right Shape Before Writing a Line
+
+- **Keep simple work out of workflows.** Use workflows for durable multi-step work that needs enforced boundaries, retries, human gates, or cross-agent handoffs.
+- **Separate "using a workflow" from "using slices."**
+  - **Slices (`scout → zero-tool build → integrate → verify`)** fit greenfield modules or repeatable features with clean file boundaries and fast deterministic checks.
+  - **Constrained bookends + loose middle (`scout → loose edit → deterministic check → fresh review`)** fit multi-item refactors and bug sweeps across existing files.
+- **One branch, sequential handoffs over parallel writers.** Prefer one writer on one branch (zero worktree overhead, zero Cargo lock fights, zero merge collisions) paired with a fresh read-only reviewer at the end.
+- **Do structural splits and view merges first.** Once the target shape is decided, split giant files and merge duplicate views up front so subsequent work lands once.
+- **Use models only for judgment.** Keep routing, calculations, waits, builds, and diff captures in `compute` or `shell` nodes (0 LLM tokens).
+
+---
+
+## 2. How Multi-Agent Execution Works
+
+Both `pi-workflows` and `acpx` flow graphs are **single-token sequential state machines** (at most one outgoing edge per node: plain `{ from, to }` or `switch`).
+
+- **Same agent, same transcript:** An `agent()` node without `agent:` runs in the origin Pi conversation (keeps full shared context).
+- **Sequential multi-agent handoffs:** Setting `agent: "claude"` or `agent: "agy"` spawns a separate agent session via `acpx` under the server's `acpx/<runId>` state folder. Use this for cross-family bookends (e.g., Neon scouting/reviewing, Sonnet implementing).
+- **True concurrent fan-out:** Because graph edges don't fork/join, N-way concurrency lives inside a single `action` node (`Promise.all(...)` over child sessions or workers, as in built-in `sanity-check`) or across independent Resource Manager child runs.
+
+---
+
+## 3. Tool Scoping & Harness Contracts
+
+Never strip shell access from a coding stage unilaterally—it breaks observe–react compile loops and mechanical file slicing. **Scope commands instead of removing the shell.**
+
+| Harness | Setting in `agent()` | How enforcement works | Key gotchas & hard rules |
+|---|---|---|---|
+| **Pi** | omit `agent` | Extension blocks non-listed tools via `tool_call` hook before execution. | Omit `allowedTools` for full Pi tools; `[]` allows only `workflow`. Headless `pi --mode rpc` rejects restricted steps. |
+| **Claude** | `agent: "claude"`, optional `model` | `allowedTools` (required) is forwarded verbatim to `sessionOptions.allowedTools`; forces `default` permission mode; `acpx` denies permission prompts. | Supports scoped Bash patterns (e.g. `Bash(cargo check:*)`, `Bash(python3:*)`). Rejects `maxToolCalls`. **Gotcha:** Allow rules in loaded Claude settings files (project `.claude/settings*.json`, and watch global `Bash(*)`) auto-approve *before* `acpx` is ever asked and can widen the list. |
+| **Antigravity (`agy`)** | `agent: "agy"`, optional `model`, required `maxToolCalls` | Launches `agy acp --sandbox --app-data-dir pi-workflows-agy` (`toolPermission: "strict"`) and injects `<cwd>/.agents/hooks.json` (PreToolUse + Stop). | Fully isolated from personal `agy` settings. Supports `run_command(<prefix>)` (paths inside step cwd; no redirects/substitutions). Refuses to start if `<cwd>/.agents/hooks.json` already exists. Use **base model IDs** without thinking-level suffixes (e.g. `gemini-4-neon`, not `gemini-4-neon-high`). |
+
+- **Rejections at load time:** `agent: "pi"`, unsupported agents without a controlled harness (e.g. `grok-build`), `agent` without `allowedTools`, `agy` without `maxToolCalls`, `maxToolCalls` on non-`agy`, `model` without `agent`, or `agent` combined with `assistantMessage()`.
+- **Deadlines:** Default active-time limit is 15 minutes (`timeoutMs`). Set `timeoutMs: null` on loose coding middles so long refactors don't abort mid-stream; keep explicit timeouts on bounded scouts, reviews, and `shell` nodes.
+
+---
+
+## 4. Mandatory Authoring & Execution Guardrails
+
+### Do
+- **Review before launch:** Have an independent read-only agent review every newly authored workflow (tool scope, empty-output guards, retry caps, disk/branch isolation) and get explicit user approval before starting a run.
+- **Fail closed on prerequisite stages:** Put a `validate` guard on every coding stage rejecting empty change lists (and/or check `git status --porcelain` in a shell step) so a refused or no-op step can never let downstream tests pass vacuously.
+- **Bound every loop:** Cap retry and review loops explicitly (e.g. via `state.steps.filter(...)` in a `compute` router or `maxSteps`).
+- **Declare side-effect contracts:** Every `action` / `shell` node must declare `idempotentEffect(type)` or `manualEffect(type)`.
+- **Isolate disk and build caches:** Check free disk space and repo Cargo target setup (`CARGO_TARGET_DIR`) before cloning or running parallel builds; never overwrite installed binaries or push from an experimental run.
+- **Use `humanDecision()` for real gates:** Ordinary `checkpoint` nodes can be answered by the model; protected `humanDecision()` gates require explicit human input.
+- **Verify the kill switch before starting:** Know how to cancel the run before launching:
+  - In Pi: `/workflow cancel`
+  - In Grok Build: `Ctrl+c` → Stop running
+  - From CLI/scripts: `WorkflowClient.request({ operation: "run.cancel", runId })`
+- **Cancel first, report second:** If a live check shows a prerequisite stage failed or produced zero edits, cancel the run immediately before reporting back.
+
+### Don't
+- **Don't expect mid-run edits to take effect:** Workflow definitions (including `allowedTools`, `agent`, and `model`) are snapshotted at start. Changing them requires cancelling and starting a new run.
+- **Don't rely on prompting for hard boundaries:** Put build caps, tool restrictions, and approval pauses in graph nodes and harness allowlists, not polite instructions.
+- **Don't skip live smoke tests on a new harness/model pairing:** A 1-node read-only smoke test (~15–30s) catches wrong ACP model IDs, hook conflicts, or auth issues before a multi-stage run.
+- **Don't strip recovery contracts:** Preserve post-workflow recovery turns and missing-submission reminders (see [DESIGN_PHILOSOPHY.md](DESIGN_PHILOSOPHY.md#required-recovery-behavior)).
+
+---
+
+## 5. Deep-Dive References
+
+- Full node, routing, and harness reference: [WORKFLOWS.md](WORKFLOWS.md)
+- Engine principles & recovery requirements: [DESIGN_PHILOSOPHY.md](DESIGN_PHILOSOPHY.md)
+- Antigravity hook & strict-mode measurements: [AGY_HARNESS.md](AGY_HARNESS.md)
+- Running & inspecting workflows from Grok Build (`/flow`, `/acpx`, `piw`): [GROK_BUILD.md](GROK_BUILD.md)
+- Composition & nested workflows: [WORKFLOW_COMPOSITION.md](WORKFLOW_COMPOSITION.md)
+- Protected gates & channels: [HUMAN_DECISIONS.md](HUMAN_DECISIONS.md)
