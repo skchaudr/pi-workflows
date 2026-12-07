@@ -306,13 +306,17 @@ agent({
   that does not offer it fails the step with its own error.
 - **Harness:** a step never runs on the machine's interactive agent settings. `allowedTools` is
   required and names the agent's own tools (Claude: `Read`, `Grep`, `Glob`, `Edit`, `Write`,
-  `Bash`, ...); `[]` permits only the `workflow` tool, which is always added. The executor opens
-  the session with that allowlist, puts Claude in its `default` permission mode (otherwise Claude
-  starts in the user's `defaultMode`, for example `bypassPermissions`, which skips every
-  permission check), and has acpx deny every permission request, so any tool outside the list
-  fails with "User refused permission". Allow rules in the step's project `.claude/settings.json`
-  or `.claude/settings.local.json` still apply and can widen the list; keep them out of
-  repositories that run restricted steps.
+  `Bash`, ...); `[]` permits only the `workflow` tool, which is always added. For `claude`, the
+  executor forwards `allowedTools` verbatim into Claude's `sessionOptions.allowedTools`, so it
+  accepts Claude Code's command-scoped Bash patterns too (for example `Bash(cargo check:*)`,
+  `Bash(cargo test:*)`, `Bash(python3:*)`, `Bash(git diff:*)`). Use scoped `Bash(...)` patterns
+  when a step needs checks, tests, or scripts without unrestricted shell access, instead of
+  stripping `Bash` completely. The executor puts Claude in its `default` permission mode (otherwise
+  Claude starts in the user's `defaultMode`, for example `bypassPermissions`, which skips every
+  permission check), and has acpx deny every permission request, so any tool or shell command outside
+  the list fails with "User refused permission". Allow rules in the step's project
+  `.claude/settings.json` or `.claude/settings.local.json` still apply and can widen the list; keep
+  them out of repositories that run restricted steps.
 - **Harness on `agy`:** the step starts `agy acp --sandbox --app-data-dir pi-workflows-agy` and
   writes that folder's `settings.json` (`~/.gemini/pi-workflows-agy/`) with
   `toolPermission: "strict"`, so the operator's own agy settings are never used. It also writes a
