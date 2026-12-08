@@ -45,6 +45,7 @@ Never strip shell access from a coding stage unilaterally—it breaks observe–
 
 ### Do
 - **Review before launch:** Have an independent read-only agent review every newly authored workflow (tool scope, empty-output guards, retry caps, disk/branch isolation) and get explicit user approval before starting a run.
+- **Load with the real loader before reporting ready:** Always run the real `pi-workflows` loader against every new or edited `.workflow.ts` file before calling it ready or fixed (never rely on reading TypeScript types alone — runtime checks catch `$.field` switch paths and `allowNonZeroExit: true` on shell steps that branch on failure).
 - **Fail closed on prerequisite stages:** Put a `validate` guard on every coding stage rejecting empty change lists (and/or check `git status --porcelain` in a shell step) so a refused or no-op step can never let downstream tests pass vacuously.
 - **Bound every loop:** Cap retry and review loops explicitly (e.g. via `state.steps.filter(...)` in a `compute` router or `maxSteps`).
 - **Declare side-effect contracts:** Every `action` / `shell` node must declare `idempotentEffect(type)` or `manualEffect(type)`.
