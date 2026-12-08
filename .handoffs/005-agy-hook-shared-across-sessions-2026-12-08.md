@@ -1,6 +1,6 @@
 # Handoff 005: an agy step's hook also rules other agy chats in the same folder; the lazy-submit fix is in, the shared hook is open
 
-2026-12-08 05:10 PST · written by Claude Code (Sonnet 5.5) on sab-air · follows 004 in `.handoffs/`
+2026-12-08 05:07 PST · written by Claude Code (Sonnet 5.5) on sab-air · follows 004 in `.handoffs/`
 
 ## Purpose
 
