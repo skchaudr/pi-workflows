@@ -126,7 +126,7 @@ Work from handoff 004 was not reviewed here.
 
 ## Related, outside this repo
 
-- grok's built-in piw viewer reportedly panicked on this run (grok 2.0.9): `crates/codegen/xai-grok-pager/src/piw/mirror.rs:1428` in `~/repos/grok-build` slices `text[i..]` byte by byte, and the workflow file has `…` at bytes 2581–2584 (line 63). Code and bytes checked. The panic log was not found, and "upstream bug" was not checked. It did not affect the run.
+- The piw viewer in Sab's fork pager panicked on this run (reported; panic log not seen). It is **not** an upstream grok bug: `crates/codegen/xai-grok-pager/src/piw/mirror.rs:1428` in `~/repos/grok-build` is fork code from `f52a8905`, and `upstream/main` has no such file. It slices `text[i..]` byte by byte, and the workflow file has `…` at bytes 2581–2584 (line 63). Grok on the Mini is handling the fix (Sab, 2026-12-08); do not duplicate it. It did not affect the run.
 - The aa-cli build prompt at `cccb2cd` had a "submit blocked" exit plus "Do not invent APIs" (line 115), and agy took that exit. aa-cli `87b806c` removed the exit and `27fedb2` added a gortex context step. Commit subjects checked, diffs not read. Not a pi-workflows issue.
 
 ## Where the brief for this handoff differed from the evidence
