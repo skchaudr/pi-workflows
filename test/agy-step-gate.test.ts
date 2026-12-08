@@ -65,6 +65,12 @@ describe("AgyStepGate", () => {
       expect(gate.preToolUse(name, {}).allow).toBe(true);
       expect(gate.decide(acp(name, {})).allow).toBe(true);
     }
+    const lazySubmit = { ServerName: "workflow", ToolName: "workflow", Arguments: { action: "submit" } };
+    expect(gate.preToolUse("call_mcp_tool", lazySubmit).allow).toBe(true);
+    expect(gate.decide(acp("call_mcp_tool", lazySubmit)).allow).toBe(true);
+    expect(
+      gate.preToolUse("call_mcp_tool", { ServerName: "other", ToolName: "workflow" }).allow,
+    ).toBe(false);
     expect(gate.preToolUse("workflowish", {}).allow).toBe(false);
     expect(gate.preToolUse(undefined, {}).allow).toBe(false);
   });

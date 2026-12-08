@@ -51,7 +51,7 @@ export class AgyStepGate {
   preToolUse(name: unknown, args: unknown): HookToolDecision {
     if (typeof name !== "string")
       return this.refuse("a call without a tool name", "it names no tool");
-    if (isWorkflowTool(name, this.workflowTool)) {
+    if (isWorkflowTool(name, args, this.workflowTool)) {
       this.approved.push(callKey(name, args));
       return { allow: true, status: "workflow tool allowed" };
     }
@@ -101,7 +101,7 @@ export class AgyStepGate {
     const name = typeof call.name === "string" ? call.name : undefined;
     const label =
       name === undefined ? (call.title ?? "unnamed tool call") : describeCall(name, call.rawInput);
-    if (name !== undefined && isWorkflowTool(name, this.workflowTool)) {
+    if (name !== undefined && isWorkflowTool(name, call.rawInput, this.workflowTool)) {
       return { allow: true, status: "workflow tool allowed" };
     }
     const index = name === undefined ? -1 : this.approved.indexOf(callKey(name, call.rawInput));
@@ -184,9 +184,16 @@ export class AgyStepGate {
   }
 }
 
-/** agy may name the MCP tool bare or with its server prefix. */
-function isWorkflowTool(name: string, workflowTool: string): boolean {
-  return name === workflowTool || /^(mcp_+)?workflow_+workflow$/.test(name);
+/** agy may name the MCP tool bare, with its server prefix, or via lazy call_mcp_tool. */
+function isWorkflowTool(name: string, args: unknown, workflowTool: string): boolean {
+  if (name === workflowTool || /^(mcp_+)?workflow_+workflow$/.test(name)) return true;
+  if (name === "call_mcp_tool") {
+    return (
+      stringField(args, "ServerName") === "workflow" &&
+      stringField(args, "ToolName") === workflowTool
+    );
+  }
+  return false;
 }
 
 function callKey(name: string, args: unknown): string {
