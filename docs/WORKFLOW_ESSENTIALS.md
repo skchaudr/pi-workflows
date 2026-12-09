@@ -60,12 +60,31 @@ Never strip shell access from a coding stage unilaterally—it breaks observe–
 ### Don't
 - **Don't expect mid-run edits to take effect:** Workflow definitions (including `allowedTools`, `agent`, and `model`) are snapshotted at start. Changing them requires cancelling and starting a new run.
 - **Don't rely on prompting for hard boundaries:** Put build caps, tool restrictions, and approval pauses in graph nodes and harness allowlists, not polite instructions.
+- **Don't read `cwd` from `action()` context:** `WorkflowActionContext` has no `cwd` field; the runner process spawns in `--cwd`, so use `process.cwd()` inside `action({ run })`.
+- **Don't return explicit `undefined` properties from `validate` or `action()`:** Every step output is checked with a strict JSON round-trip (`canonicalJson`). Omit optional keys instead of setting `key: undefined`.
 - **Don't skip live smoke tests on a new harness/model pairing:** A 1-node read-only smoke test (~15–30s) catches wrong ACP model IDs, hook conflicts, or auth issues before a multi-stage run.
 - **Don't strip recovery contracts:** Preserve post-workflow recovery turns and missing-submission reminders (see [DESIGN_PHILOSOPHY.md](DESIGN_PHILOSOPHY.md#required-recovery-behavior)).
 
 ---
 
-## 5. Deep-Dive References
+## 5. Available Enforcement & Structural Mechanisms (Use vs. Skip)
+
+Only add a mechanism when the task's real risk justifies it; never bolt on hypothetical checks.
+
+| Mechanism | What it gives you | When to use | When skipping is appropriate |
+|---|---|---|---|
+| **Protected `humanDecision()` gates** | Hard pause for operator approval with structured `DecisionPresentation` blocks; can sit after *any* step (scout, build, integrate, pre-land). | High-impact design forks, destructive edits, or before landing/pushing onto a shared branch. | Small isolated worktree runs where reviewing the local commit afterward is faster. |
+| **Fresh read-only review step** | Independent agent inspects a stage's output or diff against the contract; can sit after scout, build, or integrate. | Large multi-file changes or work with tricky invariants. | Small focused slices where a human review or verify step is enough. |
+| **Verification depth (compile vs. tests/lint)** | `shell()` step choosing between fast build check, targeted tests, or full suite/lint. | Targeted tests for changed modules; full suite only before landing/release. | Compile-only is appropriate when full test relinks are expensive on the host machine or test updates are deferred to a separate pass. |
+| **Disk/diff scope check** | Shell check in `verify` comparing `git status --porcelain` against allowed paths or forbidden directories. | Runs that must not touch sensitive dirs or have had past scope-drift incidents. | Isolated worktree runs with clear task instructions and no history of stray edits. |
+| **Branch guard in `land`** | Shell guard refusing `git commit` on `main` (requiring a feature branch or detached HEAD). | Workflows likely to be invoked from the primary checkout. | Runs strictly executed in a dedicated detached worktree. |
+| **Strict output schema validation** | Deep element-level checks in `validate` (or cross-checking reported `touched` paths against `git status`). | Downstream nodes parse nested fields and have hit malformed submissions. | Basic non-empty / fail-closed validation is enough until a real shape bug occurs. |
+| **Shared sub-workflow composition (`includeWorkflow`)** | One canonical graph shared by thin per-task wrapper workflows. | Three or more runs sharing the same multi-stage engine so fixes land once. | One-off or exploratory runs where copying a single file is faster. |
+| **Structured progress & bounded evidence (`publishUpdate`, `boundEvidence`)** | Live progress telemetry for viewers (Grok Build, `piw`) and capped prompt artifacts. | Long-running multi-step pipelines or large fan-out jobs. | Short runs where standard node status is already clear. |
+
+---
+
+## 6. Deep-Dive References
 
 - Full node, routing, and harness reference: [WORKFLOWS.md](WORKFLOWS.md)
 - Engine principles & recovery requirements: [DESIGN_PHILOSOPHY.md](DESIGN_PHILOSOPHY.md)
