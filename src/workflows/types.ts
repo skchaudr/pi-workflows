@@ -133,6 +133,20 @@ export type AssistantMessageOutput = {
 
 export type AgentExpectedOutput = string | AssistantMessageOutput;
 
+/**
+ * Where an `agent: "claude"` step runs when it runs on another machine: the host is an ssh
+ * destination (`user@host` or an ssh config alias) that already has the agent installed and signed in.
+ */
+export type RemoteAgentTarget = {
+  host: string;
+  /** Absolute project folder on the remote machine. The step's agent works there. */
+  cwd: string;
+  /** Command that starts the agent's ACP server on the remote machine. Default runs `claude-agent-acp`. */
+  agentCommand?: string[];
+  /** Node on the remote machine that runs the submission script. Default `/opt/homebrew/bin/node`. */
+  nodePath?: string;
+};
+
 type AgentNodeBase = WorkflowNodeCommon & {
   nodeType: "agent";
   /**
@@ -149,6 +163,11 @@ type AgentNodeBase = WorkflowNodeCommon & {
   agent?: string;
   /** Model to select on `agent` before the step runs. Needs `agent`. */
   model?: string;
+  /**
+   * Run the agent on another machine over ssh instead of on the machine that runs the workflow.
+   * Needs `agent: "claude"`; the run graph, gates and submissions stay on the workflow machine.
+   */
+  remote?: RemoteAgentTarget;
   /**
    * Most tool calls the step may make, the workflow tool not counted. The executor allows or rejects
    * each call before it runs and rejects every call past this number. Required on agents whose
@@ -730,6 +749,7 @@ export type WorkflowNodeSnapshot = {
   allowedTools?: string[];
   agent?: string;
   model?: string;
+  remote?: RemoteAgentTarget;
   maxToolCalls?: number;
   settingsRoute?: true;
   actionExecution?: "function" | "shell";
@@ -897,6 +917,8 @@ export type AgentStepRequest = {
   agent?: string;
   /** The step's `model`, applied to `agent`. */
   model?: string;
+  /** The step's `remote`: the machine `agent` runs on instead of this one. */
+  remote?: RemoteAgentTarget;
   /**
    * Validate a submission from the model. Returns the normalized output or an
    * error message the executor should surface to the model for retry.

@@ -73,6 +73,52 @@ function assertCommonNodeFields(node: WorkflowNodeDefinition, nodeId: string): v
   }
 }
 
+/** Agents a step can run on another machine; `agy` writes its hook file into the local folder. */
+const REMOTE_CAPABLE_AGENTS: readonly string[] = ["claude"];
+/** Every field `remote` accepts, as keys, so the type checker rejects a field the type lacks. */
+const REMOTE_FIELDS: Record<keyof NonNullable<AgentNodeDefinition["remote"]>, true> = {
+  host: true,
+  cwd: true,
+  agentCommand: true,
+  nodePath: true,
+};
+
+function isNonEmptyText(value: unknown): value is string {
+  return typeof value === "string" && value.trim() !== "";
+}
+
+function assertValidRemote(node: AgentNodeDefinition, nodeId: string): void {
+  const { remote, agent } = node;
+  if (!REMOTE_CAPABLE_AGENTS.includes(agent as string)) {
+    fail(
+      `node ${nodeId} sets remote with agent ${JSON.stringify(agent)}, but remote works only with ${JSON.stringify(REMOTE_CAPABLE_AGENTS)}`,
+    );
+  }
+  assertRecord(remote, `node ${nodeId} remote`);
+  const unknown = Object.keys(remote).filter((key) => !Object.hasOwn(REMOTE_FIELDS, key));
+  if (unknown.length > 0) {
+    fail(`node ${nodeId} remote has unknown field ${JSON.stringify(unknown[0])}`);
+  }
+  // A host that starts with "-" would reach ssh as an option, and whitespace would split it.
+  if (!isNonEmptyText(remote.host) || remote.host.startsWith("-") || /\s/.test(remote.host)) {
+    fail(`node ${nodeId} remote.host must be an ssh destination without spaces or a leading "-"`);
+  }
+  if (!isNonEmptyText(remote.cwd) || !remote.cwd.startsWith("/") || /[\r\n]/.test(remote.cwd)) {
+    fail(`node ${nodeId} remote.cwd must be an absolute path on the remote machine`);
+  }
+  if (
+    remote.agentCommand !== undefined &&
+    (!Array.isArray(remote.agentCommand) ||
+      remote.agentCommand.length === 0 ||
+      !remote.agentCommand.every(isNonEmptyText))
+  ) {
+    fail(`node ${nodeId} remote.agentCommand must be a nonempty list of nonempty strings`);
+  }
+  if (remote.nodePath !== undefined && !isNonEmptyText(remote.nodePath)) {
+    fail(`node ${nodeId} remote.nodePath must be a nonempty path`);
+  }
+}
+
 function assertValidAgentRouting(node: AgentNodeDefinition, nodeId: string): void {
   if (
     node.maxToolCalls !== undefined &&
@@ -86,6 +132,9 @@ function assertValidAgentRouting(node: AgentNodeDefinition, nodeId: string): voi
     }
     if (node.maxToolCalls !== undefined) {
       fail(`node ${nodeId} sets maxToolCalls, which needs an agent that asks about each call`);
+    }
+    if (node.remote !== undefined) {
+      fail(`node ${nodeId} sets remote, but remote needs agent "claude"`);
     }
     return;
   }
@@ -105,6 +154,7 @@ function assertValidAgentRouting(node: AgentNodeDefinition, nodeId: string): voi
       `node ${nodeId} sets agent ${JSON.stringify(node.agent)}, whose permission mode and tools pi-workflows cannot set, so it would run on the machine's interactive settings: use one of ${JSON.stringify(HARNESS_CONTROLLED_AGENTS)} or omit agent`,
     );
   }
+  if (node.remote !== undefined) assertValidRemote(node, nodeId);
   if (node.allowedTools === undefined) {
     fail(
       `node ${nodeId} sets agent ${JSON.stringify(node.agent)} without allowedTools: list the agent tools the step may use, for example ["Read", "Grep", "Glob"], or [] for only the workflow tool`,

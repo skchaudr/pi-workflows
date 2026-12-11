@@ -142,6 +142,67 @@ describe("agent and model on a step: validation", () => {
   });
 });
 
+describe("remote on a step: validation", () => {
+  const remote = { host: "saboor@saboors-macbook-air", cwd: "/Users/saboor/repos/aa-cli" };
+
+  it("accepts claude with a remote host and folder, and the optional command fields", () => {
+    expect(() =>
+      oneStep(agent({ prompt, agent: "claude", allowedTools: [], remote }))(),
+    ).not.toThrow();
+    expect(() =>
+      oneStep(
+        agent({
+          prompt,
+          agent: "claude",
+          allowedTools: [],
+          remote: { ...remote, agentCommand: ["claude-agent-acp"], nodePath: "/usr/bin/node" },
+        }),
+      )(),
+    ).not.toThrow();
+  });
+
+  it("rejects remote without agent, naming the step", () => {
+    expect(nodeError(oneStep(agent({ prompt, remote })))).toContain(
+      'node review sets remote, but remote needs agent "claude"',
+    );
+  });
+
+  it("rejects remote on agy, whose hook file is written into the local folder", () => {
+    const message = nodeError(
+      oneStep(agent({ prompt, agent: "agy", allowedTools: [], maxToolCalls: 5, remote })),
+    );
+    expect(message).toContain('node review sets remote with agent "agy"');
+    expect(message).toContain('remote works only with ["claude"]');
+  });
+
+  it.each([
+    [{ host: "", cwd: "/work" }, "remote.host"],
+    [{ host: "-oProxyCommand=x", cwd: "/work" }, "remote.host"],
+    [{ host: "a b", cwd: "/work" }, "remote.host"],
+    [{ host: "box", cwd: "relative/path" }, "remote.cwd"],
+    [{ host: "box", cwd: "/work\nrm" }, "remote.cwd"],
+    [{ host: "box", cwd: "/work", agentCommand: [] }, "remote.agentCommand"],
+    [{ host: "box", cwd: "/work", agentCommand: ["ok", ""] }, "remote.agentCommand"],
+    [{ host: "box", cwd: "/work", nodePath: " " }, "remote.nodePath"],
+    [{ host: "box", cwd: "/work", extra: true }, "unknown field"],
+    [{ cwd: "/work" }, "remote.host"],
+  ])("rejects a malformed remote: %j", (bad, field) => {
+    expect(
+      nodeError(
+        oneStep(agent({ prompt, agent: "claude", allowedTools: [], remote: bad as never })),
+      ),
+    ).toContain(field);
+  });
+
+  it("rejects a remote that is not an object", () => {
+    expect(
+      nodeError(
+        oneStep(agent({ prompt, agent: "claude", allowedTools: [], remote: "box" as never })),
+      ),
+    ).toContain("node review remote must be an object");
+  });
+});
+
 describe("agent and model on a step: reach the engine request, child graphs and snapshots", () => {
   class Recorder implements AgentStepExecutor {
     readonly requests: AgentStepRequest[] = [];
@@ -181,6 +242,41 @@ describe("agent and model on a step: reach the engine request, child graphs and 
       model: "sonnet",
       contract: { allowedTools: [] },
     });
+  });
+
+  it("passes remote on the request, into included workflows and into the snapshot", async () => {
+    const remote = { host: "box", cwd: "/work" };
+    const recorder = new Recorder();
+    const child = defineWorkflow({
+      name: "remote-child",
+      startAt: "inspect",
+      nodes: { inspect: agent({ prompt, agent: "claude", allowedTools: [], remote }) },
+      edges: [],
+      exits: { done: { from: "inspect", validate: (value: unknown) => value } },
+    });
+    const parent = defineWorkflow({
+      name: "remote-parent",
+      startAt: "start",
+      nodes: { start: compute({ run: () => ({}) }) },
+      includes: { child: includeWorkflow(child) },
+      edges: [{ from: "start", to: "child" }],
+    });
+    const compiled = compileWorkflowDefinition(parent);
+    expect(compiled.nodes["child/inspect"]).toMatchObject({ remote });
+    expect(createDefinitionSnapshot(compiled).nodes["child/inspect"]).toMatchObject({ remote });
+
+    const direct = defineWorkflow({
+      name: "remote-direct",
+      startAt: "inspect",
+      nodes: { inspect: agent({ prompt, agent: "claude", allowedTools: [], remote }) },
+      edges: [],
+    });
+    const { state } = await new WorkflowEngine({
+      executor: recorder,
+      databasePath: await makeStateDatabasePath("routing-remote-request"),
+    }).run(direct, {});
+    expect(state.status).toBe("completed");
+    expect(recorder.requests[0]).toMatchObject({ agent: "claude", remote });
   });
 
   it("keeps agent and model in included workflows and in the definition snapshot", () => {
@@ -297,6 +393,25 @@ describe("AgentRoutingExecutor", () => {
     expect(sonnet.output).toEqual({ ranOn: "acpx:claude", node: "step" });
     expect([...acpx.keys()]).toEqual(["claude:-", "claude:sonnet"]);
     expect(runExecutor.requests).toEqual([]);
+  });
+
+  it("hands a step's remote to the acpx executor factory, and nothing for a local step", async () => {
+    const seen: unknown[][] = [];
+    const executor = new AgentRoutingExecutor(
+      new FakeExecutor("run", answerWith("run")),
+      (...args) => {
+        seen.push(args);
+        return new FakeExecutor("acpx", answerWith("acpx"));
+      },
+    );
+    const signal = new AbortController().signal;
+    const remote = { host: "box", cwd: "/work" };
+    await executor.runAgentStep(request({ agent: "claude", remote }), signal);
+    await executor.runAgentStep(request({ agent: "claude" }), signal);
+    expect(seen).toEqual([
+      ["claude", undefined, remote],
+      ["claude", undefined, undefined],
+    ]);
   });
 
   it("reports the run's own executor's capability flags, whatever they are", () => {

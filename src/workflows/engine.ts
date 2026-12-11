@@ -1359,6 +1359,7 @@ export class WorkflowEngine {
         prompt,
         ...(node.agent === undefined ? {} : { agent: node.agent }),
         ...(node.model === undefined ? {} : { model: node.model }),
+        ...(node.remote === undefined ? {} : { remote: node.remote }),
         ...(state.runTitle !== undefined || node.statusDetail !== undefined
           ? {
               presentation: {

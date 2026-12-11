@@ -220,6 +220,7 @@ export type {
   AgentStepExecutor,
   AgentStepPresentation,
   AgentStepRequest,
+  RemoteAgentTarget,
   AgentStepSubmission,
   ActionNodeDefinition,
   CheckpointNodeDefinition,

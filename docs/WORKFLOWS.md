@@ -335,11 +335,46 @@ agent({
   `workflow` tool is always allowed and not counted. Each decision shows as the step's live status
   line. `maxToolCalls` is required on `agy` and refused on `claude`, whose allowed tools run
   without asking. Measurements behind this: [AGY_HARNESS.md](AGY_HARNESS.md).
+- **Running the agent on another Mac: `remote`.** A `claude` step can run its agent on another
+  machine over ssh while the run graph, human gates and the one `pi-workflows` server stay here:
+
+  ```typescript
+  agent({
+    prompt: ({ outputs }) => `Implement the plan: ${JSON.stringify(outputs.plan)}`,
+    agent: "claude",
+    allowedTools: ["Read", "Edit", "Bash(git rev-parse:*)"],
+    remote: { host: "saboor@saboors-macbook-air", cwd: "/Users/saboor/repos/aa-cli" },
+  });
+  ```
+
+  `host` is an ssh destination (`user@host` or an ssh config alias) reachable without a password
+  (`BatchMode=yes`). `cwd` is an absolute folder on that machine; the agent works there. Optional
+  `agentCommand` replaces the command that starts the agent (default
+  `env -u CLAUDECODE CLAUDE_CODE_EXECUTABLE=/opt/homebrew/bin/claude /opt/homebrew/bin/claude-agent-acp`)
+  and `nodePath` replaces the remote Node (default `/opt/homebrew/bin/node`). The defaults are
+  Apple-silicon Homebrew paths, and `claude-agent-acp` needs `node` on the PATH of a non-interactive
+  ssh session. The remote machine
+  needs `claude`, `claude-agent-acp`, Node and a repository at `cwd`; it installs nothing from
+  pi-workflows and runs no second server. How it works: the step starts
+  `ssh -T -R <remote socket>:<local socket> <host> <agent>` behind a small relay
+  (`acpx-remote-relay`) that points the ACP session at `cwd`. The `workflow` MCP tool the remote
+  agent calls is the same submission script, passed inline as `node -e`; it connects to the
+  forwarded socket with the step's token, so submissions reach this machine's executor. When the
+  step ends, the executor removes the remote socket on a best-effort basis. `allowedTools`, the
+  `default` permission mode and the deny-all permission policy apply unchanged. Only `claude`
+  supports `remote`: an `agy` step writes its hook file into the local folder.
+  The remote machine's own `.claude/settings*.json` in `cwd` can widen the allowlist, as it can
+  locally. Git commits made there stay on that machine until the step pushes them.
+
 - **Rejected when the workflow loads:** `agent: "pi"`, because acpx's Pi agent cannot receive the
   `workflow` tool; omit `agent` for Pi steps. Any other agent whose harness pi-workflows cannot
   set, such as `grok-build`, because it would run on that machine's interactive settings. `agent`
   without `allowedTools`. `agy` without `maxToolCalls`, and `maxToolCalls` on any other step. `model` without `agent`. An empty `agent` or `model`. `agent` together
-  with `assistantMessage()` (the response must come from an origin Pi session). Each error names
+  with `assistantMessage()` (the response must come from an origin Pi session). `remote` without
+  `agent`, with any agent but `claude`, or with a missing or malformed `host` or `cwd` (a `host`
+  that starts with `-` or contains spaces, a relative `cwd`). A `remote` that is not an object, an
+  unknown field in `remote`, and a malformed `agentCommand` (not a nonempty list of nonempty
+  strings) or `nodePath` (not a nonempty path). Each error names
   the step and the feature.
 - **Cancel, pause and time limits:** cancelling or stopping a run cancels the running step's turn,
   shuts its agent down and ends any agent process still alive, then the runner exits. The server also

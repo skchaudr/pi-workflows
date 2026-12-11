@@ -470,6 +470,7 @@ function wrapNode(
         ...(node.allowedTools === undefined ? {} : { allowedTools: [...node.allowedTools] }),
         ...(node.agent === undefined ? {} : { agent: node.agent }),
         ...(node.model === undefined ? {} : { model: node.model }),
+        ...(node.remote === undefined ? {} : { remote: structuredClone(node.remote) }),
         ...(node.maxToolCalls === undefined ? {} : { maxToolCalls: node.maxToolCalls }),
       };
       const prompt = (context: WorkflowNodeContext) => node.prompt(project(context));

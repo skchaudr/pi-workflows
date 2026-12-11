@@ -4,6 +4,7 @@ import type {
   AgentStepExecutor,
   AgentStepRequest,
   AgentStepSubmission,
+  RemoteAgentTarget,
 } from "../workflows/types.js";
 import { AcpxStepExecutor, type AcpxStepExecutorOptions } from "./acpx-executor.js";
 
@@ -13,14 +14,23 @@ export function acpxRunStateDir(serverStateDirectory: string, runId: string): st
 }
 
 /** Builds the executor for one step that names an agent. */
-export type AcpxExecutorFactory = (agent: string, model: string | undefined) => AgentStepExecutor;
+export type AcpxExecutorFactory = (
+  agent: string,
+  model: string | undefined,
+  remote?: RemoteAgentTarget,
+) => AgentStepExecutor;
 
 /** An acpx executor whose cwd, state folder and process registry come from the run. */
 export function acpxExecutorFactory(
-  shared: Omit<AcpxStepExecutorOptions, "agent" | "model">,
+  shared: Omit<AcpxStepExecutorOptions, "agent" | "model" | "remote">,
 ): AcpxExecutorFactory {
-  return (agent, model) =>
-    new AcpxStepExecutor({ ...shared, agent, ...(model === undefined ? {} : { model }) });
+  return (agent, model, remote) =>
+    new AcpxStepExecutor({
+      ...shared,
+      agent,
+      ...(model === undefined ? {} : { model }),
+      ...(remote === undefined ? {} : { remote }),
+    });
 }
 
 /**
@@ -56,7 +66,7 @@ export class AgentRoutingExecutor implements AgentStepExecutor {
   async runAgentStep(request: AgentStepRequest, signal: AbortSignal): Promise<AgentStepSubmission> {
     if (request.agent === undefined) return await this.runExecutor.runAgentStep(request, signal);
     refuseUnsupported(request, request.agent);
-    const step = this.acpx(request.agent, request.model).runAgentStep(
+    const step = this.acpx(request.agent, request.model, request.remote).runAgentStep(
       request,
       AbortSignal.any([signal, this.shutdown.signal]),
     );

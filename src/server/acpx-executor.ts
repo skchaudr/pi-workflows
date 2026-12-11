@@ -1,3 +1,5 @@
+import { execFile } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -25,6 +27,7 @@ import type {
   AgentStepExecutor,
   AgentStepRequest,
   AgentStepSubmission,
+  RemoteAgentTarget,
 } from "../workflows/types.js";
 import {
   SubmissionChannel,
@@ -40,6 +43,7 @@ import { stepActivityFromAcpx } from "./step-activity.js";
 // type-strips (the script imports nothing from the package).
 const MCP_SCRIPT_PATH = scriptPath("acpx-submit-mcp");
 const AGY_HOOK_SCRIPT_PATH = scriptPath("acpx-agy-hook");
+const REMOTE_RELAY_SCRIPT_PATH = scriptPath("acpx-remote-relay");
 
 function scriptPath(name: string): string | undefined {
   return [`./${name}.js`, `./${name}.ts`]
@@ -63,6 +67,8 @@ export type AcpxRuntimeFactoryInput = {
   stateDir: string;
   mcpServers: AcpxMcpServer[];
   processLifecycle: AcpProcessLifecycle;
+  /** Replaces the registry's launch command for `agent`; set when the agent runs on another machine. */
+  agentArgv?: string[];
 };
 
 /** The part of acpx's runtime a step uses; tests inject a fake. */
@@ -94,6 +100,13 @@ export type AcpxStepExecutorOptions = {
    */
   registry?: SupervisedProcessRegistry;
   runtimeFactory?: AcpxRuntimeFactory;
+  /**
+   * Run the agent on another machine over ssh (`claude` only). `cwd` above stays the local folder
+   * acpx starts the relay in; the agent works in `remote.cwd`.
+   */
+  remote?: RemoteAgentTarget;
+  /** Removes the step's forwarded socket on the remote machine. Tests replace the ssh call. */
+  remoteCleanup?: (remote: RemoteAgentTarget, socketPath: string) => Promise<void>;
 };
 
 /** The real acpx runtime; the default for `runtimeFactory`. Exported so a live check can wrap it. */
@@ -104,7 +117,12 @@ export async function createAcpxRuntime(input: AcpxRuntimeFactoryInput): Promise
   return acpx.createAcpRuntime({
     cwd: input.cwd,
     sessionStore: acpx.createFileSessionStore({ stateDir: input.stateDir }),
-    agentRegistry: acpx.createAgentRegistry({ overrides: { agy: AGY_ARGV } }),
+    agentRegistry: acpx.createAgentRegistry({
+      overrides: {
+        agy: AGY_ARGV,
+        ...(input.agentArgv === undefined ? {} : { [input.agent]: input.agentArgv }),
+      },
+    }),
     // The step's allowed tools never ask (they are in the session's allowedTools). Anything else
     // reaches acpx as a permission request, and a headless step has nobody to answer it: deny.
     permissionMode: "deny-all",
@@ -190,6 +208,11 @@ export class AcpxStepExecutor implements AgentStepExecutor {
         `Workflow step ${JSON.stringify(nodeId)} sets agent ${JSON.stringify(agent)} without allowedTools`,
       );
     }
+    if (this.options.remote !== undefined && agent !== "claude") {
+      throw new Error(
+        `Workflow step ${JSON.stringify(nodeId)} sets remote with agent ${JSON.stringify(agent)}, but remote works only with "claude"`,
+      );
+    }
     const harness = HARNESS[agent];
     const { maxToolCalls } = request.contract;
     if (harness.decidesEachCall !== (maxToolCalls !== undefined)) {
@@ -222,6 +245,7 @@ class AcpxStep {
   private settle: () => void = () => undefined;
   private readonly settled = new Promise<void>((resolve) => (this.settle = resolve));
   private runtime: AcpxStepRuntime | undefined;
+  private remoteSocketPath: string | undefined;
   private turn: AcpRuntimeTurn | undefined;
   private turnCount = 0;
   private closed = false;
@@ -239,7 +263,14 @@ class AcpxStep {
     if (MCP_SCRIPT_PATH === undefined) {
       throw new Error("The pi-workflows acpx submission script is missing from this installation");
     }
+    if (this.options.remote !== undefined && REMOTE_RELAY_SCRIPT_PATH === undefined) {
+      throw new Error(
+        "The pi-workflows acpx remote relay script is missing from this installation",
+      );
+    }
     const channel = await SubmissionChannel.open((call) => this.handleCall(call));
+    this.remoteSocketPath =
+      this.options.remote === undefined ? undefined : remoteSocketPathFor(this.request);
     const abort = this.watchAbort();
     try {
       const driving = this.drive(MCP_SCRIPT_PATH, channel);
@@ -297,18 +328,28 @@ class AcpxStep {
     channel: SubmissionChannel,
   ): Promise<AcpxStepRuntime> {
     const factory = this.options.runtimeFactory ?? createAcpxRuntime;
+    const remote = this.options.remote;
+    const remoteSocketPath = this.remoteSocketPath;
+    const remoteLaunch =
+      remote === undefined || remoteSocketPath === undefined
+        ? undefined
+        : remoteAgentLaunch(remote, remoteSocketPath, channel.socketPath, scriptPath);
+    const env = channel.env(WorkflowSubmissionToolParameters);
     const runtime = await factory({
       agent: this.options.agent,
       cwd: this.options.cwd,
       stateDir: this.options.stateDir,
+      ...(remoteLaunch === undefined ? {} : { agentArgv: remoteLaunch.agentArgv }),
       mcpServers: [
         {
           name: "workflow",
-          command: process.execPath,
-          args: [scriptPath],
-          env: Object.entries(channel.env(WorkflowSubmissionToolParameters)).map(
-            ([name, value]) => ({ name, value }),
-          ),
+          command: remoteLaunch?.mcpCommand ?? process.execPath,
+          args: remoteLaunch?.mcpArgs ?? [scriptPath],
+          env: Object.entries(
+            remoteSocketPath === undefined
+              ? env
+              : { ...env, PI_WORKFLOWS_ACPX_SOCKET: remoteSocketPath },
+          ).map(([name, value]) => ({ name, value })),
         },
       ],
       processLifecycle: {
@@ -538,8 +579,17 @@ class AcpxStep {
       await this.registrations;
     } finally {
       await this.removeHook?.();
+      await this.cleanRemoteSocket();
       await channel.close();
     }
+  }
+
+  /** Best effort: ssh normally removes the forwarded socket when it exits, so this only mops up. */
+  private async cleanRemoteSocket(): Promise<void> {
+    const { remote } = this.options;
+    if (remote === undefined || this.remoteSocketPath === undefined) return;
+    const clean = this.options.remoteCleanup ?? removeRemoteSocket;
+    await settleWithin(clean(remote, this.remoteSocketPath), REMOTE_CLEANUP_MS);
   }
 
   private async reapAgents(): Promise<void> {
@@ -665,6 +715,80 @@ async function installAgyHook(cwd: string, argv: string[]): Promise<() => Promis
     await fs.promises.rm(file, { force: true });
     if (createdDir) await fs.promises.rmdir(dir).catch(() => undefined);
   };
+}
+
+const REMOTE_CLEANUP_MS = 10_000;
+/** `claude` as an ssh session sees it: Homebrew is not on a non-interactive ssh PATH everywhere. */
+const REMOTE_CLAUDE_COMMAND = [
+  "env",
+  "-u",
+  "CLAUDECODE",
+  "CLAUDE_CODE_EXECUTABLE=/opt/homebrew/bin/claude",
+  "/opt/homebrew/bin/claude-agent-acp",
+];
+const REMOTE_NODE = "/opt/homebrew/bin/node";
+
+/** A socket name only this step uses, on the remote machine, so no step can hit another's socket. */
+function remoteSocketPathFor(request: AgentStepRequest): string {
+  const attempt = request.contract.attemptId.replaceAll(/[^A-Za-z0-9_-]/g, "").slice(0, 24);
+  return `/tmp/pwx-${attempt}-${crypto.randomBytes(6).toString("hex")}.sock`;
+}
+
+/**
+ * How a step starts its agent on another machine. ssh carries the ACP stream on stdio and forwards
+ * the remote socket back to this step's channel (`-R`), so the remote `workflow` tool still
+ * answers to this executor. The submission script travels as an inline `node -e` argument: the
+ * remote machine installs nothing from pi-workflows. The relay (see acpx-remote-relay.ts) sits
+ * between acpx and ssh and moves the session to the remote folder.
+ */
+function remoteAgentLaunch(
+  remote: RemoteAgentTarget,
+  remoteSocketPath: string,
+  localSocketPath: string,
+  submitScriptPath: string,
+): { agentArgv: string[]; mcpCommand: string; mcpArgs: string[] } {
+  const agentCommand = remote.agentCommand ?? REMOTE_CLAUDE_COMMAND;
+  const ssh = [
+    "ssh",
+    "-T",
+    "-o",
+    "BatchMode=yes",
+    "-o",
+    "ExitOnForwardFailure=yes",
+    "-o",
+    "StreamLocalBindUnlink=yes",
+    "-R",
+    `${remoteSocketPath}:${localSocketPath}`,
+    remote.host,
+    // ssh joins these words and the remote shell splits them again, so each one is quoted.
+    ...agentCommand.map(shellQuote),
+  ];
+  // A .ts script runs only where node strips types; the compiled .js has no such requirement.
+  const inputType = submitScriptPath.endsWith(".ts") ? "module-typescript" : "module";
+  return {
+    agentArgv: [process.execPath, REMOTE_RELAY_SCRIPT_PATH!, remote.cwd, "--", ...ssh],
+    mcpCommand: remote.nodePath ?? REMOTE_NODE,
+    mcpArgs: [`--input-type=${inputType}`, "-e", fs.readFileSync(submitScriptPath, "utf8")],
+  };
+}
+
+async function removeRemoteSocket(remote: RemoteAgentTarget, socketPath: string): Promise<void> {
+  await new Promise<void>((resolve) => {
+    execFile(
+      "ssh",
+      [
+        "-T",
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "ConnectTimeout=5",
+        remote.host,
+        `rm -f ${shellQuote(socketPath)}`,
+      ],
+      { timeout: REMOTE_CLEANUP_MS },
+      () => resolve(),
+    );
+  });
 }
 
 function shellQuote(word: string): string {

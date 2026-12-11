@@ -920,3 +920,223 @@ describe("acpx submission channel and MCP script", () => {
     expect(fs.existsSync(path.dirname(channel.socketPath))).toBe(false);
   });
 });
+
+/**
+ * Stands in for `ssh -R <remote socket>:<local socket>`: listens on the remote socket path (a local
+ * path in a test) and pipes each connection to the step's channel, as sshd and ssh would.
+ */
+async function emulateReverseForward(agentArgv: string[]): Promise<() => Promise<void>> {
+  const [remoteSocket, localSocket] = agentArgv[agentArgv.indexOf("-R") + 1]!.split(":") as [
+    string,
+    string,
+  ];
+  const sockets = new Set<net.Socket>();
+  const server = net.createServer((incoming) => {
+    const outgoing = net.connect(localSocket);
+    for (const socket of [incoming, outgoing]) {
+      sockets.add(socket);
+      socket.on("error", () => undefined);
+    }
+    incoming.pipe(outgoing);
+    outgoing.pipe(incoming);
+  });
+  await new Promise<void>((resolve) => server.listen(remoteSocket, resolve));
+  return async () => {
+    for (const socket of sockets) socket.destroy();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  };
+}
+
+describe("AcpxStepExecutor on a remote machine", () => {
+  const remote = { host: "saboor@saboors-macbook-air", cwd: "/Users/saboor/repos/aa-cli" };
+
+  async function setupRemote(
+    behaviours: Behaviour[],
+    options: Partial<AcpxStepExecutorOptions> = {},
+  ) {
+    const dir = await makeTempDir("acpx-remote");
+    let runtime: FakeRuntime | undefined;
+    let stopForward: (() => Promise<void>) | undefined;
+    const factory = vi.fn(async (input: AcpxRuntimeFactoryInput) => {
+      stopForward = await emulateReverseForward(input.agentArgv!);
+      runtime = new FakeRuntime(input, behaviours);
+      return runtime;
+    });
+    const remoteCleanup = vi.fn(async () => {
+      await stopForward?.();
+    });
+    const executor = new AcpxStepExecutor({
+      cwd: dir,
+      agent: "claude",
+      stateDir: path.join(dir, "state"),
+      runtimeFactory: factory,
+      remote: { ...remote, nodePath: process.execPath },
+      remoteCleanup,
+      ...options,
+    });
+    return { executor, factory, remoteCleanup, dir, runtime: () => runtime! };
+  }
+
+  it("starts the agent through ssh with a reverse-forwarded socket and the remote folder", async () => {
+    const { executor, factory, remoteCleanup, dir, runtime } = await setupRemote([
+      async (call) => void (await call(submit({ answer: 4 }))),
+    ]);
+    const result = await executor.runAgentStep(makeRequest(), new AbortController().signal);
+    expect(result).toEqual({ output: { answer: 4 } });
+
+    const { agentArgv, mcpServers } = factory.mock.calls[0]![0];
+    const sshAt = agentArgv!.indexOf("ssh");
+    // acpx starts the relay (never ssh itself) and the relay moves the session to the remote folder.
+    expect(agentArgv!.slice(0, 1)).toEqual([process.execPath]);
+    expect(agentArgv!.slice(2, sshAt)).toEqual([remote.cwd, "--"]);
+    expect(agentArgv!.slice(sshAt, sshAt + 9)).toEqual([
+      "ssh",
+      "-T",
+      "-o",
+      "BatchMode=yes",
+      "-o",
+      "ExitOnForwardFailure=yes",
+      "-o",
+      "StreamLocalBindUnlink=yes",
+      "-R",
+    ]);
+    const forward = agentArgv![sshAt + 9]!;
+    const [remoteSocket, localSocket] = forward.split(":");
+    expect(remoteSocket).toMatch(/^\/tmp\/pwx-att-1-[0-9a-f]{12}\.sock$/);
+    expect(localSocket).toMatch(/\/pwx-[^/]+\/s$/);
+    expect(agentArgv!.slice(sshAt + 10)).toEqual([
+      remote.host,
+      "'env'",
+      "'-u'",
+      "'CLAUDECODE'",
+      "'CLAUDE_CODE_EXECUTABLE=/opt/homebrew/bin/claude'",
+      "'/opt/homebrew/bin/claude-agent-acp'",
+    ]);
+
+    // The remote tool connects to the remote socket with this step's real token and schema.
+    const env = Object.fromEntries(mcpServers[0]!.env.map((entry) => [entry.name, entry.value]));
+    expect(env.PI_WORKFLOWS_ACPX_SOCKET).toBe(remoteSocket);
+    expect(env.PI_WORKFLOWS_ACPX_TOKEN).toMatch(/^[0-9a-f]{48}$/);
+    expect(JSON.parse(env.PI_WORKFLOWS_ACPX_SCHEMA!)).toMatchObject({ type: "object" });
+    // The script travels inline, so the remote machine needs only node.
+    expect(mcpServers[0]).toMatchObject({
+      name: "workflow",
+      command: process.execPath,
+      args: [
+        expect.stringMatching(/^--input-type=module(-typescript)?$/),
+        "-e",
+        expect.any(String),
+      ],
+    });
+    expect(mcpServers[0]!.args[2]).toContain("PI_WORKFLOWS_ACPX_SOCKET");
+
+    // acpx keeps a local folder for its own process; the agent's session folder is the relay's job.
+    expect(runtime().sessions[0]?.cwd).toBe(dir);
+    // Bash and permissions stay as strict as a local step.
+    expect(runtime().sessions[0]?.sessionOptions).toEqual({
+      allowedTools: ["Read", "Grep", "mcp__workflow__workflow"],
+    });
+    expect(runtime().controls).toEqual(["mode:default"]);
+    expect(remoteCleanup).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining(remote),
+      remoteSocket,
+    );
+  });
+
+  it("gives every step its own remote socket", async () => {
+    const sockets: string[] = [];
+    for (let step = 0; step < 2; step++) {
+      const { executor, factory } = await setupRemote([
+        async (call) => void (await call(submit(step))),
+      ]);
+      await executor.runAgentStep(makeRequest(), new AbortController().signal);
+      const forward = factory.mock.calls[0]![0].agentArgv!.find((word) =>
+        word.startsWith("/tmp/pwx-"),
+      );
+      sockets.push(forward!.split(":")[0]!);
+    }
+    expect(new Set(sockets).size).toBe(2);
+  });
+
+  it("uses the step's own agent command and quotes it for the remote shell", async () => {
+    const { executor, factory } = await setupRemote(
+      [async (call) => void (await call(submit(1)))],
+      {
+        remote: {
+          ...remote,
+          agentCommand: ["claude-agent-acp", "--name", "it's here"],
+          nodePath: process.execPath,
+        },
+      },
+    );
+    await executor.runAgentStep(makeRequest(), new AbortController().signal);
+    const { agentArgv } = factory.mock.calls[0]![0];
+    expect(agentArgv!.slice(agentArgv!.indexOf(remote.host))).toEqual([
+      remote.host,
+      "'claude-agent-acp'",
+      "'--name'",
+      `'it'\\''s here'`,
+    ]);
+  });
+
+  it("runs the submission script on the default remote node when none is named", async () => {
+    const dir = await makeTempDir("acpx-remote-default");
+    const factory = vi.fn(async (_input: AcpxRuntimeFactoryInput): Promise<AcpxStepRuntime> => {
+      throw new Error("stop here");
+    });
+    const executor = new AcpxStepExecutor({
+      cwd: dir,
+      agent: "claude",
+      stateDir: path.join(dir, "state"),
+      runtimeFactory: factory,
+      remote,
+      remoteCleanup: async () => undefined,
+    });
+    await expect(
+      executor.runAgentStep(makeRequest(), new AbortController().signal),
+    ).rejects.toThrow("stop here");
+    expect(factory.mock.calls[0]![0].mcpServers[0]!.command).toBe("/opt/homebrew/bin/node");
+  });
+
+  it("cleans the remote socket even when the agent fails to start", async () => {
+    const dir = await makeTempDir("acpx-remote-fail");
+    const remoteCleanup = vi.fn(async () => undefined);
+    const executor = new AcpxStepExecutor({
+      cwd: dir,
+      agent: "claude",
+      stateDir: path.join(dir, "state"),
+      runtimeFactory: async () => {
+        throw new Error("ssh refused");
+      },
+      remote,
+      remoteCleanup,
+    });
+    await expect(
+      executor.runAgentStep(makeRequest(), new AbortController().signal),
+    ).rejects.toThrow("ssh refused");
+    expect(remoteCleanup).toHaveBeenCalledExactlyOnceWith(
+      remote,
+      expect.stringMatching(/^\/tmp\/pwx-att-1-[0-9a-f]{12}\.sock$/),
+    );
+  });
+
+  it("refuses remote on any agent but claude, starting nothing", async () => {
+    const { executor, factory, remoteCleanup } = await setupRemote([], { agent: "agy" });
+    const request = makeRequest();
+    request.contract.maxToolCalls = 5;
+    await expect(executor.runAgentStep(request, new AbortController().signal)).rejects.toThrow(
+      /sets remote with agent "agy", but remote works only with "claude"/,
+    );
+    expect(factory).not.toHaveBeenCalled();
+    expect(remoteCleanup).not.toHaveBeenCalled();
+  });
+
+  it("starts local steps exactly as before: no relay, no override, no remote cleanup", async () => {
+    const { executor, factory } = await setup([
+      async (call) => void (await call(submit({ answer: 4 }))),
+    ]);
+    await executor.runAgentStep(makeRequest(), new AbortController().signal);
+    expect(factory.mock.calls[0]![0]).not.toHaveProperty("agentArgv");
+    expect(factory.mock.calls[0]![0].mcpServers[0]!.command).toBe(process.execPath);
+  });
+});
