@@ -2,6 +2,8 @@
 
 Build workflows Sab can **start, follow, inspect, and intervene in directly**. **Pi Workflows** owns the workflow run, **ACPX** connects it to compatible agent harnesses, and **Grok Build** exposes the run to the operator. Keep the same run usable from standalone PIW and other clients. Define gates and acceptance checks before dispatch, keep full evidence reachable from a compact run view, and give consequential actions an explicit path.
 
+For subsequent run evidence and design decisions, start with [workflow precedents](docs/WORKFLOW_PRECEDENTS.md). The November 26 walkthrough below records the open checks at that date.
+
 ## Start with the named project
 
 | Project on the Mini                                                                   | Where to go and why                                                                                                                                                                                                                                                                                                                             |

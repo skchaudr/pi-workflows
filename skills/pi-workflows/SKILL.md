@@ -10,6 +10,8 @@ Use pi-workflows for durable multi-step work that needs explicit routing, retrie
 
 The `workflow` tool schema is the authority for call shapes. A workflow step message is the authority for its exact request ID, step, attempt, and expected output. Do not guess these values from an earlier attempt.
 
+Before designing a new capability, use the [proven patterns and run evidence](../../docs/WORKFLOW_PRECEDENTS.md) to pick the smallest execution shape. Keep the invocation in the skill and put repeatable execution rules in the workflow.
+
 ## Operate workflows
 
 Use the smallest applicable action:

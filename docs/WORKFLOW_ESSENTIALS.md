@@ -2,6 +2,8 @@
 
 The concise do/don't playbook for designing, reviewing, and running `pi-workflows` (and `acpx`) pipelines. Consolidated from [WORKFLOWS.md](WORKFLOWS.md), [DESIGN_PHILOSOPHY.md](DESIGN_PHILOSOPHY.md), [AGY_HARNESS.md](AGY_HARNESS.md), and live run lessons.
 
+For a worked precedent, see [From a skill to a repeatable workflow](WORKFLOW_PRECEDENTS.md). Choose the closest verified case before designing a new graph.
+
 ---
 
 ## 1. Choose the Right Shape Before Writing a Line

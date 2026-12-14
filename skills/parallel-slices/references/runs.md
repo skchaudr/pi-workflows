@@ -2,6 +2,8 @@
 
 The baseline for every new run. Read it before writing prompts; append a row after every run.
 
+See [workflow precedents](../../../docs/WORKFLOW_PRECEDENTS.md) for the November 25 seven-slice ACPX run, integration commits, later PIW runs and guidance on choosing a pattern.
+
 Sizes are in tokens. "In per slice" is the runner's dry-run count before 2026-11-21 and the billed count after. "Returned" is the text that came back, measured from the saved raw returns (bytes / 4); it does not include billed thinking. Before 2026-11-21 no run recorded its bill: those costs are the runner's dry-run estimates, which assumed 6k tokens out per slice and undercounted. The exact ceiling for all of them together is the OpenRouter key's November spend before 2026-11-22 UTC, **$6.95 across about 40 requests, so at most about $0.17 per slice**.
 
 | Date (PST) | Repo · runner                                                        | Model                                    | Requests                                                   | In per slice | Returned per slice             | Estimate        | Cost                               | Outcome                                                                                                                                                                |

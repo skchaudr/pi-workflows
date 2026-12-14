@@ -8,6 +8,8 @@ compatibility: Requires an authorized model endpoint and a task-local dispatch s
 
 You coordinate: prepare contracts, send independent text-only requests, then review and integrate the returned files. The generation model does not browse, run commands, or edit the repository. This is a working method, not a built-in executable workflow. Do not invent a `workflow start` call for it. Loaded inside an active workflow step, complete that step within its contract; do not start a nested workflow or acquire additional authority.
 
+For a new design, compare the [viewer, ACPX, GDAD and gated workflow runs](../../docs/WORKFLOW_PRECEDENTS.md) before choosing a runner. Use the ledger below for sizing.
+
 ## When to reach for it
 
 Propose slices before you start writing, or before you brief a subagent, when the work is mostly new files whose public names, inputs and outputs you can write down now. The user should not have to ask; in past sessions the most repeated complaint about this workflow is that nobody proposed it and the work went to the lead's own edits or to tool-using subagents.
