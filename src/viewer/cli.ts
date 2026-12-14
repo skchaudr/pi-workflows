@@ -9,6 +9,7 @@ import { syncHerdrPlugin } from "../herdr/setup.js";
 import { serverLockPath, stopRecordedServer } from "../server/lock.js";
 import type { JsonValue } from "../state/json.js";
 import { verifyInactiveBackup } from "./backup.js";
+import { firstSubscriptionEvent, runRunCommand, type RunCommandClient } from "./run-command.js";
 import { runStartCommand, type StartCommandClient, type StartCommandIo } from "./start-command.js";
 import { renderClientView, runViewer } from "./tui.js";
 
@@ -20,7 +21,11 @@ Usage:
   pi-workflows start <workflow file or name> [--input <json> | --input-file <path>] [--cwd <dir>]
                       [--session <id>] [--json]
   pi-workflows view [runId] [--once]
-  pi-workflows runs
+  pi-workflows runs [--json]
+  pi-workflows run <runId> [--json]
+  pi-workflows pause <runId> [--json]
+  pi-workflows resume <runId> [--json]
+  pi-workflows cancel <runId> [--json]
   pi-workflows resource-managers
   pi-workflows resource-manager <resource-manager> <key>
   pi-workflows state status
@@ -55,6 +60,9 @@ export type CliArgs = {
   piArgs?: string[] | undefined;
 };
 
+const JSON_COMMANDS = ["herdr", "runs", "run", "pause", "resume", "cancel"];
+const RUN_ID_COMMANDS = ["run", "pause", "resume", "cancel"];
+
 export function parseCliArgs(argv: string[]): CliArgs {
   const args = [...argv];
   const command = args[0] && !args[0].startsWith("-") ? (args.shift() as string) : "view";
@@ -62,6 +70,10 @@ export function parseCliArgs(argv: string[]): CliArgs {
     ![
       "view",
       "runs",
+      "run",
+      "pause",
+      "resume",
+      "cancel",
       "resource-managers",
       "resource-manager",
       "state",
@@ -97,7 +109,9 @@ export function parseCliArgs(argv: string[]): CliArgs {
     else positionals.push(arg);
   }
 
-  if (command !== "herdr" && json) throw new Error("--json is available only for herdr sync");
+  if (json && !JSON_COMMANDS.includes(command)) {
+    throw new Error("--json is available only for herdr, runs, run, pause, resume, and cancel");
+  }
   if (command === "server") {
     if (project !== undefined) throw new Error("The global server does not accept --project");
     const action = positionals[0];
@@ -178,6 +192,9 @@ export function parseCliArgs(argv: string[]): CliArgs {
     return { command, herdrAction: positionals[0] as string, once, json };
   }
   if (positionals.length > 1) throw new Error(`Unexpected argument: ${positionals[1]}`);
+  if (RUN_ID_COMMANDS.includes(command) && positionals[0] === undefined) {
+    throw new Error(`${command} requires <runId>`);
+  }
   return {
     command,
     ...(positionals[0] === undefined ? {} : { runId: positionals[0] }),
@@ -203,6 +220,20 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
     process.stdout.write(USAGE);
     return 0;
   }
+  if (
+    ["pause", "resume", "cancel"].includes(args.command) ||
+    (["runs", "run"].includes(args.command) && args.json)
+  ) {
+    return await runRunCommand(
+      args.command as "runs" | "run" | "pause" | "resume" | "cancel",
+      args.runId,
+      args.json,
+      cliIo(),
+      { connect: connectForRuns },
+    );
+  }
+  // `run <id>` without --json shows the same one-shot text view as `view <id> --once`.
+  if (args.command === "run") args = { ...args, command: "view", once: true };
 
   try {
     if (args.command === "server") {
@@ -296,6 +327,17 @@ function cliIo(): StartCommandIo {
 
 /** The start command's client: the global server is ensured running, as for the other commands. */
 async function connectForStart(_options: { cwd: string }): Promise<StartCommandClient> {
+  const client = new WorkflowClient({ clientId: CLI_CLIENT_ID });
+  try {
+    await client.ensureRunning();
+  } catch (error) {
+    await client.close();
+    throw error;
+  }
+  return client;
+}
+
+async function connectForRuns(): Promise<RunCommandClient> {
   const client = new WorkflowClient({ clientId: CLI_CLIENT_ID });
   try {
     await client.ensureRunning();
@@ -419,21 +461,6 @@ export async function firstRunView(client: WorkflowClient, runId: string): Promi
   const view = await client.getRun(runId);
   if (view === null) throw new Error(`Workflow run not found: ${runId}`);
   return await materializeRunView(client, view);
-}
-
-async function firstSubscriptionEvent(
-  subscribe: (listener: (event: { payload: JsonValue }) => void) => Promise<() => Promise<void>>,
-): Promise<JsonValue> {
-  let resolveEvent!: (value: JsonValue) => void;
-  const event = new Promise<JsonValue>((resolve) => {
-    resolveEvent = resolve;
-  });
-  const unsubscribe = await subscribe((received) => resolveEvent(received.payload));
-  try {
-    return await event;
-  } finally {
-    await unsubscribe();
-  }
 }
 
 function printJsonLines(value: JsonValue): void {

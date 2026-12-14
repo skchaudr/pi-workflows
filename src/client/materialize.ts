@@ -1,6 +1,8 @@
 import type { JsonValue } from "../state/json.js";
 import type { WorkflowClient } from "./client.js";
 
+type MaterializeClient = Pick<WorkflowClient, "request" | "hydrateContent">;
+
 type ViewerPageKind =
   | "steps"
   | "trace"
@@ -19,7 +21,7 @@ type ViewerPage = {
 
 /** Assemble one complete run revision and hydrate every referenced value. */
 export async function materializeRunView(
-  client: WorkflowClient,
+  client: MaterializeClient,
   value: JsonValue,
 ): Promise<JsonValue> {
   if (
@@ -120,7 +122,7 @@ export async function materializeRunView(
 }
 
 async function completePage(
-  client: WorkflowClient,
+  client: MaterializeClient,
   runId: string,
   revision: number,
   kind: ViewerPageKind,
