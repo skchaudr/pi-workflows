@@ -121,11 +121,20 @@ impl NodeModalState {
 }
 
 pub fn popup_rect(area: Rect) -> Rect {
-    let target_width = ((area.width as u32 * 70) / 100) as u16;
-    let width = target_width.clamp(40, 100).min(area.width);
-
-    let target_height = ((area.height as u32 * 70) / 100) as u16;
-    let height = target_height.max(10).min(area.height);
+    // Small terminals: use nearly the whole screen, so the details are
+    // readable and nothing behind the popup competes with them.
+    let width = if area.width < 100 {
+        area.width - if area.width > 40 { 2 } else { 0 }
+    } else {
+        (((area.width as u32 * 70) / 100) as u16).clamp(40, 100)
+    }
+    .min(area.width);
+    let height = if area.height < 30 {
+        area.height - if area.height > 12 { 2 } else { 0 }
+    } else {
+        (((area.height as u32 * 70) / 100) as u16).max(10)
+    }
+    .min(area.height);
 
     Rect::new(
         area.x + area.width.saturating_sub(width) / 2,
@@ -623,6 +632,9 @@ mod tests {
         assert!(p_large.width >= 40);
         assert_eq!(p_large.height, 42);
         assert!(p_large.x > 0 && p_large.y > 0);
+
+        // Small terminals: the popup fills the screen bar a one-cell margin.
+        assert_eq!(popup_rect(Rect::new(0, 0, 80, 24)), Rect::new(1, 1, 78, 22));
         assert!(p_large.right() <= large.right());
         assert!(p_large.bottom() <= large.bottom());
         assert_eq!(

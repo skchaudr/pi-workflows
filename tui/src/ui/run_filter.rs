@@ -144,6 +144,17 @@ pub fn reconcile_selection(visible: &[&RunSummary], selected: Option<&str>) -> O
 }
 
 pub fn render_input(frame: &mut Frame, area: Rect, filter: &RunFilter, palette: &Palette) {
+    render_prompt(frame, area, filter, "type to filter, space = AND", palette);
+}
+
+/// One-line `/` prompt with a placeholder shown while the text is empty.
+pub fn render_prompt(
+    frame: &mut Frame,
+    area: Rect,
+    filter: &RunFilter,
+    placeholder: &str,
+    palette: &Palette,
+) {
     if area.width == 0 || area.height == 0 {
         return;
     }
@@ -153,7 +164,7 @@ pub fn render_input(frame: &mut Frame, area: Rect, filter: &RunFilter, palette: 
     if filter.text.is_empty() && filter.editing {
         spans.push(Span::styled("▏", Style::default().fg(palette.accent)));
         spans.push(Span::styled(
-            "type to filter, space = AND",
+            placeholder.to_string(),
             Style::default().fg(palette.muted),
         ));
     } else {

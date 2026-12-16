@@ -123,18 +123,22 @@ pub fn render(
             view.at_latest,
         ));
     }
-    specs.extend([
-        (
-            TimelineAction::Slower,
-            controls::button_label("−", "Slow"),
-            false,
-        ),
-        (
-            TimelineAction::Faster,
-            controls::button_label("+", "Fast"),
-            false,
-        ),
-    ]);
+    // Below 100 columns the speed buttons would push the key hints off
+    // screen; `{` and `}` still change speed.
+    if area.width >= 100 {
+        specs.extend([
+            (
+                TimelineAction::Slower,
+                controls::button_label("−", "Slow"),
+                false,
+            ),
+            (
+                TimelineAction::Faster,
+                controls::button_label("+", "Fast"),
+                false,
+            ),
+        ]);
+    }
     let button_count = specs.len();
     let mut constraints: Vec<Constraint> = specs
         .iter()

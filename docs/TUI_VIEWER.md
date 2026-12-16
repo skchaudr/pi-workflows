@@ -267,7 +267,7 @@ The server resolves expanded prompt and output fields from durable content. Loca
   `{`/`}` change speed. Active runs also show Live; `G` and `L` are its
   keyboard shortcuts. The timeline always names the step (`step 4/18`), and
   adds the event (`· event 41/210`) when replay stands on a recorded event.
-- Focus: Tab cycles Runs → Graph → Inspector; Shift+Tab cycles backwards. Click the full `[symbol Tab]`
+- Focus: Tab cycles Runs (when shown) → Graph → Inspector; Shift+Tab cycles backwards. Click the full `[symbol Tab]`
   buttons, or use `t` or `1`–`4`, to change inspector tabs.
 - Graph list view (default): the graph pane shows one row per node in
   topological order (layout rank, then the order inside the rank). A row shows
@@ -281,8 +281,12 @@ The server resolves expanded prompt and output fields from durable content. Loca
   the list so the inspector gets the rest of the height, unless the split was
   resized by hand.
   The row order depends only on the definition, so replay and live updates
-  never reorder rows. `j`/`k` move down/up the list and `h`/`l` jump to the
-  upstream/downstream node along an edge (taken edges first). Selecting a node,
+  never reorder rows. `j`/`k` move down/up the list, PageUp/PageDown move 10
+  rows, and `h`/`l` jump to the upstream/downstream node along an edge (taken
+  edges first). `/` opens a prompt on the footer line: typing selects the
+  first node whose id contains the text (an exact id wins), Enter keeps the
+  selection, and Escape closes the prompt. With the Runs pane shown, `/`
+  filters runs instead unless the graph pane has focus. Selecting a node,
   by key or click, never moves the replay position: the first inspector tab,
   Node, shows the selected node's details at the replay position (status,
   attempt, timing, routing, then the output and prompt as plain text, with
@@ -295,7 +299,8 @@ The server resolves expanded prompt and output fields from durable content. Loca
   cycle nodes in reading order, and Enter opens a details popup for
   the node (status, timing, edges, definition, prompt, output). In the popup,
   Left/Right or `h`/`l` step to the previous/next executed step (repeat attempts included; nodes that never ran are skipped), `j`/`k` scroll, and
-  Escape closes. Enter opens the same popup from the Runs pane. Keyboard moves may jump the replay forward to the node. Moving
+  Escape closes. Below 100 columns or 30 rows the popup fills the screen bar a
+  one-cell margin. Enter opens the same popup from the Runs pane. Keyboard moves may jump the replay forward to the node. Moving
   turns follow off and scrolls the node into view; a node that has run also
   shows its latest visible attempt. Shift+arrows pan, `0` resets, `f` toggles
   centered follow, and `z`, `+`, or `-` cycles list → boxed canvas → compact

@@ -80,7 +80,7 @@ pub const BINDINGS: &[Binding] = &[
     Binding {
         group: "Focus",
         keys: "Tab",
-        action: "Cycle focus (Runs -> Graph -> Inspector)",
+        action: "Move focus to the next pane (Runs, when shown, then Graph, then Inspector)",
     },
     Binding {
         group: "Focus",
@@ -122,6 +122,16 @@ pub const BINDINGS: &[Binding] = &[
         group: "Graph (list view)",
         keys: "h / l",
         action: "jump to the upstream / downstream node along an edge",
+    },
+    Binding {
+        group: "Graph (list view)",
+        keys: "PgUp / PgDn",
+        action: "move 10 nodes up / down",
+    },
+    Binding {
+        group: "Graph (list view)",
+        keys: "/",
+        action: "jump to a node by name (Enter keeps it, Esc closes)",
     },
     Binding {
         group: "Graph (list view)",

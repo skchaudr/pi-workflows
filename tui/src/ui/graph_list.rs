@@ -303,6 +303,30 @@ pub fn step(rows: &[GraphRow], current: Option<&str>, forward: bool) -> Option<S
     rows.get(next).map(|row| row.node_id.clone())
 }
 
+/// Move `delta` rows (PageUp/PageDown), stopping at the ends.
+pub fn step_by(rows: &[GraphRow], current: Option<&str>, delta: isize) -> Option<String> {
+    let last = rows.len().checked_sub(1)?;
+    let index = index_of(rows, current).unwrap_or(if delta > 0 { 0 } else { last });
+    let next = index.saturating_add_signed(delta).min(last);
+    rows.get(next).map(|row| row.node_id.clone())
+}
+
+/// `/`: the first node whose id contains `query`, ignoring case. An exact
+/// match wins over a partial one.
+pub fn find(rows: &[GraphRow], query: &str) -> Option<String> {
+    let query = query.trim().to_lowercase();
+    if query.is_empty() {
+        return None;
+    }
+    rows.iter()
+        .find(|row| row.node_id.to_lowercase() == query)
+        .or_else(|| {
+            rows.iter()
+                .find(|row| row.node_id.to_lowercase().contains(&query))
+        })
+        .map(|row| row.node_id.clone())
+}
+
 /// Pick the edge to follow: the one the run took, else the first forward
 /// edge, else any edge (a loop).
 fn primary(edges: &[GraphRowEdge]) -> Option<&GraphRowEdge> {
@@ -510,6 +534,30 @@ mod tests {
             all.iter().any(|line| line.contains("└ ↺ [retry] → start")),
             "{all:#?}"
         );
+    }
+
+    #[test]
+    fn page_keys_and_find_pick_the_expected_rows() {
+        let rows: Vec<GraphRow> = (0..25)
+            .map(|i| row(&format!("node_{i}"), i, 0, 1))
+            .collect();
+        assert_eq!(
+            step_by(&rows, Some("node_3"), 10).as_deref(),
+            Some("node_13")
+        );
+        assert_eq!(
+            step_by(&rows, Some("node_20"), 10).as_deref(),
+            Some("node_24")
+        );
+        assert_eq!(
+            step_by(&rows, Some("node_4"), -10).as_deref(),
+            Some("node_0")
+        );
+        assert_eq!(step_by(&[], None, 10), None);
+        assert_eq!(find(&rows, "NODE_1").as_deref(), Some("node_1"));
+        assert_eq!(find(&rows, "e_2").as_deref(), Some("node_2"));
+        assert_eq!(find(&rows, "  "), None);
+        assert_eq!(find(&rows, "missing"), None);
     }
 
     #[test]

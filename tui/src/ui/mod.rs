@@ -564,6 +564,8 @@ struct App {
     theme_picker: Option<theme_picker::ThemePicker>,
     theme_diagnostic: Option<String>,
     run_filter: run_filter::RunFilter,
+    /// `/` in list view: jump to the first node whose id contains the text.
+    node_search: run_filter::RunFilter,
     help: Option<help::HelpState>,
     trace_picker: Option<trace_picker::TracePicker>,
     cancel_confirm: Option<run_command::CancelConfirm>,
@@ -767,6 +769,7 @@ fn create_app(
         theme_picker: None,
         theme_diagnostic: resolved_theme.diagnostics.into_iter().next(),
         run_filter: run_filter::RunFilter::new(),
+        node_search: run_filter::RunFilter::new(),
         help: None,
         trace_picker: None,
         cancel_confirm: None,
@@ -1818,6 +1821,21 @@ fn handle_key(app: &mut App, summaries: &[RunSummary], key: KeyEvent) {
         }
         return;
     }
+    if app.node_search.editing {
+        match app.node_search.handle_key(key) {
+            run_filter::FilterOutcome::Ignored => {}
+            run_filter::FilterOutcome::Edited => {
+                let rows = app.graph_list_rows();
+                let target = graph_list::find(&rows, &app.node_search.text);
+                app.select_list_node(target);
+                return;
+            }
+            run_filter::FilterOutcome::Kept | run_filter::FilterOutcome::Cleared => {
+                app.node_search.text.clear();
+                return;
+            }
+        }
+    }
     if app.run_filter.editing {
         match app.run_filter.handle_key(key) {
             run_filter::FilterOutcome::Ignored => {}
@@ -1837,6 +1855,11 @@ fn handle_key(app: &mut App, summaries: &[RunSummary], key: KeyEvent) {
         KeyCode::Char('q') => app.quit = true,
         KeyCode::Char(',') => app.open_theme_picker(),
         KeyCode::Char('?') => app.help = Some(help::HelpState::new()),
+        KeyCode::Char('/')
+            if app.list_view && app.focus.in_zoom(app.pane_layout.zoom) == Focus::Graph =>
+        {
+            app.node_search.open();
+        }
         KeyCode::Char('/') if app.show_sidebar => {
             if app.focus.in_zoom(app.pane_layout.zoom) != Focus::Runs {
                 app.pane_layout.zoom = pane_zoom::ZoomMode::Split;
@@ -1907,6 +1930,8 @@ fn handle_key(app: &mut App, summaries: &[RunSummary], key: KeyEvent) {
                     KeyCode::Down | KeyCode::Char('j') => graph_list::step(&rows, current, true),
                     KeyCode::Left | KeyCode::Char('h') => graph_list::upstream(&rows, current),
                     KeyCode::Right | KeyCode::Char('l') => graph_list::downstream(&rows, current),
+                    KeyCode::PageUp => graph_list::step_by(&rows, current, -10),
+                    KeyCode::PageDown => graph_list::step_by(&rows, current, 10),
                     _ => None,
                 };
                 match key.code {
@@ -2852,7 +2877,7 @@ fn draw(frame: &mut Frame, app: &mut App, summaries: &[RunSummary]) {
         .borders(Borders::ALL)
         .title(graph_title)
         .title_bottom(if focus == Focus::Graph && list_view {
-            " j/k node · h/l edge · n/N attempt · Enter details · z canvas "
+            " j/k node · / find · h/l edge · n/N attempt · Enter details · z canvas "
         } else if focus == Focus::Graph {
             " ←↓↑→ node · n/N cycle · Enter details · Shift+arrows pan · z list "
         } else {
@@ -3078,6 +3103,16 @@ fn draw_overlays(frame: &mut Frame, app: &App, area: Rect, transport: Rect, pale
     if app.run_filter.editing {
         frame.render_widget(Clear, footer);
         run_filter::render_input(frame, footer, &app.run_filter, palette);
+    }
+    if app.node_search.editing {
+        frame.render_widget(Clear, footer);
+        run_filter::render_prompt(
+            frame,
+            footer,
+            &app.node_search,
+            "type part of a node name · Enter keep · Esc close",
+            palette,
+        );
     }
     if let Some(confirm) = &app.cancel_confirm {
         frame.render_widget(Clear, footer);
