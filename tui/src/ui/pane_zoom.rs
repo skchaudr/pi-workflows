@@ -162,41 +162,38 @@ impl PaneLayoutState {
                 sidebar_collapsed: false,
             },
             ZoomMode::Split => {
-                let (runs_rect, main_rect, sidebar_collapsed) =
-                    if self.sidebar_hidden || runs_width == 0 {
-                        (Rect::default(), body, false)
+                let (runs_rect, main_rect, sidebar_collapsed) = if self.sidebar_hidden
+                    || runs_width == 0
+                {
+                    (Rect::default(), body, false)
+                } else {
+                    let max_sidebar = body.width.saturating_sub(MIN_MAIN_WIDTH);
+                    let collapsed =
+                        runs_width <= COLLAPSED_SIDEBAR_WIDTH || max_sidebar < MIN_SIDEBAR_WIDTH;
+                    let sidebar_width = if collapsed {
+                        runs_width.min(COLLAPSED_SIDEBAR_WIDTH).min(max_sidebar)
                     } else {
-                        let max_sidebar = body.width.saturating_sub(MIN_MAIN_WIDTH);
-                        let collapsed =
-                            runs_width <= COLLAPSED_SIDEBAR_WIDTH || max_sidebar < MIN_SIDEBAR_WIDTH;
-                        let sidebar_width = if collapsed {
-                            runs_width.min(COLLAPSED_SIDEBAR_WIDTH).min(max_sidebar)
-                        } else {
-                            runs_width.clamp(MIN_SIDEBAR_WIDTH, max_sidebar)
-                        };
-
-                        if sidebar_width == 0 {
-                            (Rect::default(), body, collapsed)
-                        } else {
-                            let columns = Layout::default()
-                                .direction(Direction::Horizontal)
-                                .constraints([
-                                    Constraint::Length(sidebar_width),
-                                    Constraint::Min(0),
-                                ])
-                                .split(body);
-                            (columns[0], columns[1], collapsed)
-                        }
+                        runs_width.clamp(MIN_SIDEBAR_WIDTH, max_sidebar)
                     };
+
+                    if sidebar_width == 0 {
+                        (Rect::default(), body, collapsed)
+                    } else {
+                        let columns = Layout::default()
+                            .direction(Direction::Horizontal)
+                            .constraints([Constraint::Length(sidebar_width), Constraint::Min(0)])
+                            .split(body);
+                        (columns[0], columns[1], collapsed)
+                    }
+                };
 
                 let total_height = main_rect.height;
                 let min_pane = MIN_PANE_HEIGHT.min(total_height / 2);
                 let max_inspector = total_height.saturating_sub(min_pane);
                 let requested_inspector =
                     i32::from(inspector_height) - i32::from(self.graph_height_delta);
-                let resolved_inspector = requested_inspector
-                    .clamp(i32::from(min_pane), i32::from(max_inspector))
-                    as u16;
+                let resolved_inspector =
+                    requested_inspector.clamp(i32::from(min_pane), i32::from(max_inspector)) as u16;
                 let resolved_graph = total_height.saturating_sub(resolved_inspector);
 
                 let rows = Layout::default()
@@ -234,7 +231,10 @@ mod tests {
             Some(ZoomKeyAction::ToggleMaximizeFocused)
         );
         assert_eq!(
-            classify_zoom_key(key(KeyCode::Char('M'), KeyModifiers::SHIFT), ZoomMode::Split),
+            classify_zoom_key(
+                key(KeyCode::Char('M'), KeyModifiers::SHIFT),
+                ZoomMode::Split
+            ),
             Some(ZoomKeyAction::ToggleMaximizeFocused)
         );
         assert_eq!(
@@ -246,7 +246,10 @@ mod tests {
         );
 
         assert_eq!(
-            classify_zoom_key(key(KeyCode::Char('Z'), KeyModifiers::SHIFT), ZoomMode::Split),
+            classify_zoom_key(
+                key(KeyCode::Char('Z'), KeyModifiers::SHIFT),
+                ZoomMode::Split
+            ),
             Some(ZoomKeyAction::ToggleMaximizeGraph)
         );
         assert_eq!(
