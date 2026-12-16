@@ -378,9 +378,12 @@ pub fn render(
     let top_title = if position.1 == 0 {
         format!(" {clean_id} ")
     } else if let Some(attempt) = attempt.filter(|label| !label.is_empty()) {
-        format!(" {clean_id} · {attempt} · {}/{} ", position.0, position.1)
+        format!(
+            " {clean_id} · {attempt} · step {}/{} ",
+            position.0, position.1
+        )
     } else {
-        format!(" {clean_id} · {}/{} ", position.0, position.1)
+        format!(" {clean_id} · step {}/{} ", position.0, position.1)
     };
 
     const LONG_BOTTOM: &str = " ←/h prev · →/l next · j/k scroll · Esc close ";

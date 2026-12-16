@@ -1593,8 +1593,15 @@ impl App {
             .collect();
         let walk = node_walk::entries(&ids);
         let upper = replay.unwrap_or(data.step_total as i64 - 1) - data.step_start as i64;
-        let located = (upper >= 0)
-            .then_some(upper as usize)
+        // The attempt chosen with n/N, when there is one, names the title.
+        let chosen = attempt.as_deref().and_then(|id| {
+            data.state
+                .steps
+                .iter()
+                .position(|step| step.attempt_id == id)
+        });
+        let located = chosen
+            .or((upper >= 0).then_some(upper as usize))
             .and_then(|upper| node_walk::locate(&walk, &node_id, upper));
         let position = located.map_or((0, 0), |index| (index + 1, walk.len()));
         let attempt = located.and_then(|index| node_walk::attempt_label(&walk[index]));
