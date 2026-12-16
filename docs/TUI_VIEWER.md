@@ -285,7 +285,9 @@ The server resolves expanded prompt and output fields from durable content. Loca
   rows, and `h`/`l` jump to the upstream/downstream node along an edge (taken
   edges first). `/` opens a prompt on the footer line: typing selects the
   first node whose id contains the text (an exact id wins), Enter keeps the
-  selection, and Escape closes the prompt. With the Runs pane shown, `/`
+  selection, and Escape closes the prompt. `r` moves replay to the moment the
+  selected node's shown attempt finished (its first attempt when it has not
+  run at the replay position) and turns follow on. With the Runs pane shown, `/`
   filters runs instead unless the graph pane has focus. Selecting a node,
   by key or click, never moves the replay position: the first inspector tab,
   Node, shows the selected node's details at the replay position (status,

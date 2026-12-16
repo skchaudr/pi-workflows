@@ -1086,6 +1086,49 @@ impl App {
         }
     }
 
+    /// `r` in the list view: move replay to the moment the selected node's
+    /// shown attempt finished. A node not reached at the replay position uses
+    /// its first attempt in the whole run.
+    fn replay_to_selected(&mut self) {
+        let (Some(run_id), Some(node_id)) = (self.selected_run.clone(), self.focused_node.clone())
+        else {
+            return;
+        };
+        let wanted = self.inspected_attempt.clone();
+        let replay = self.replay;
+        let target = {
+            let Some(data) = self.provider.data(&run_id) else {
+                return;
+            };
+            let shown = visible_attempts(&data, &node_id, replay)
+                .last()
+                .map(|step| step.attempt_id.clone());
+            let attempt_id = wanted.or(shown);
+            let local = data.state.steps.iter().position(|step| {
+                step.node_id == node_id
+                    && attempt_id.as_deref().is_none_or(|id| step.attempt_id == id)
+            });
+            local.map(|local| {
+                let index = data.step_start as i64 + local as i64;
+                let temporal =
+                    attempt_event_position(&data, &data.state.steps[local].attempt_id, index);
+                (index, temporal, index >= data.step_total as i64 - 1)
+            })
+        };
+        match target {
+            None => {
+                self.notice = Some(Notice::warn(format!("{node_id} never ran in this run")));
+            }
+            Some((_, _, true)) => self.rejoin_live(),
+            Some((index, temporal, false)) => {
+                self.replay = Some(index);
+                self.temporal_replay = temporal;
+                self.playing = false;
+                self.follow = true;
+            }
+        }
+    }
+
     /// `(`: one recorded session event back.
     fn event_back(&mut self) {
         let (steps, temporal_events, _) = self.replay_counts();
@@ -1939,6 +1982,7 @@ fn handle_key(app: &mut App, summaries: &[RunSummary], key: KeyEvent) {
                     KeyCode::Char('n') | KeyCode::Char('N') => {
                         app.cycle_attempt(key.code == KeyCode::Char('n'))
                     }
+                    KeyCode::Char('r') => app.replay_to_selected(),
                     KeyCode::Char('0') => {
                         app.graph_offset = (0, 0);
                         app.follow = true;
@@ -2877,7 +2921,7 @@ fn draw(frame: &mut Frame, app: &mut App, summaries: &[RunSummary]) {
         .borders(Borders::ALL)
         .title(graph_title)
         .title_bottom(if focus == Focus::Graph && list_view {
-            " j/k node · / find · h/l edge · n/N attempt · Enter details · z canvas "
+            " j/k node · / find · r replay to node · n/N attempt · h/l edge · Enter details · z canvas "
         } else if focus == Focus::Graph {
             " ←↓↑→ node · n/N cycle · Enter details · Shift+arrows pan · z list "
         } else {

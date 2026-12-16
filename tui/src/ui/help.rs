@@ -136,6 +136,11 @@ pub const BINDINGS: &[Binding] = &[
     },
     Binding {
         group: "Graph (list view)",
+        keys: "r",
+        action: "replay to the moment the selected node finished",
+    },
+    Binding {
+        group: "Graph (list view)",
         keys: "n / N",
         action: "next / previous attempt of the selected node",
     },
