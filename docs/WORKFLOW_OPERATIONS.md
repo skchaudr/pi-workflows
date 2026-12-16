@@ -1,16 +1,12 @@
----
-name: pi-workflows
-description: Use when creating, reviewing, debugging, starting, inspecting, or controlling pi-workflows; authoring .workflow.ts files; using the workflow tool; handling workflow step contracts, checkpoints, updates, or progress; or deciding how a task should compose workflow primitives.
-compatibility: Requires the pi-workflows extension.
----
+# Operating workflows
 
-# pi-workflows
+The full operator and author rules that the `piw-run`, `piw-design`, `piw-author` and `piw-stages` skills summarize. The skills load automatically; this page holds the detail.
 
 Use pi-workflows for durable multi-step work that needs explicit routing, retries, checkpoints, scheduled waits, or progress. Keep simple one-turn work outside a workflow.
 
 The `workflow` tool schema is the authority for call shapes. A workflow step message is the authority for its exact request ID, step, attempt, and expected output. Do not guess these values from an earlier attempt.
 
-Before designing a new capability, use the [proven patterns and run evidence](../../docs/WORKFLOW_PRECEDENTS.md) to pick the smallest execution shape. Keep the invocation in the skill and put repeatable execution rules in the workflow.
+Before designing a new capability, use the [proven patterns and run evidence](WORKFLOW_PRECEDENTS.md) to pick the smallest execution shape. Keep the invocation in the skill and put repeatable execution rules in the workflow.
 
 ## Operate workflows
 
@@ -69,7 +65,7 @@ For progress, publish `pi-workflows.progress.v1` data with stable track keys. Re
 
 The workflow definition should publish progress from function and shell actions when the runtime already has exact counts. Do not add an agent step only to format data that code can publish directly.
 
-Read [../../docs/WORKFLOW_UPDATES.md](../../docs/WORKFLOW_UPDATES.md) before adding update producers or progress estimation.
+Read [WORKFLOW_UPDATES.md](WORKFLOW_UPDATES.md) before adding update producers or progress estimation.
 
 ## Author workflows
 
@@ -87,10 +83,10 @@ Follow these rules:
 - Set explicit step and command timeouts.
 - Bound ordinary loops with `maxSteps` or another clear finish rule.
 - Use a controller instead of a workflow for indefinite resource reconciliation.
-- Make model work explicit and bounded. Preserve the required post-workflow recovery turn and missing-submission reminders in [Design philosophy](../../docs/DESIGN_PHILOSOPHY.md#required-recovery-behavior). A summary node or passive terminal notice does not replace recovery. Do not remove these behaviors to simplify the graph or message delivery. Their general runtime restoration is still pending; do not claim that narrower repair steps provide it.
+- Make model work explicit and bounded. Preserve the required post-workflow recovery turn and missing-submission reminders in [Design philosophy](DESIGN_PHILOSOPHY.md#required-recovery-behavior). A summary node or passive terminal notice does not replace recovery. Do not remove these behaviors to simplify the graph or message delivery. Their general runtime restoration is still pending; do not claim that narrower repair steps provide it.
 - Preserve the single active workflow rule in one Pi session.
 
-Read [../../docs/WORKFLOW_ESSENTIALS.md](../../docs/WORKFLOW_ESSENTIALS.md) first for the consolidated do/don't playbook and harness rules. Read [../../docs/WORKFLOWS.md](../../docs/WORKFLOWS.md) before creating or changing a workflow. Read [../../docs/WORKFLOW_COMPOSITION.md](../../docs/WORKFLOW_COMPOSITION.md) for nested workflows. Read [../../docs/HUMAN_DECISIONS.md](../../docs/HUMAN_DECISIONS.md) before adding a human gate or channel. Read [../../docs/DESIGN_PHILOSOPHY.md](../../docs/DESIGN_PHILOSOPHY.md) before adding public primitives. Use the examples under [../../examples/workflows](../../examples/workflows) as starting points.
+Read [WORKFLOW_ESSENTIALS.md](WORKFLOW_ESSENTIALS.md) first for the consolidated do/don't playbook and harness rules. Read [WORKFLOWS.md](WORKFLOWS.md) before creating or changing a workflow. Read [WORKFLOW_COMPOSITION.md](WORKFLOW_COMPOSITION.md) for nested workflows. Read [HUMAN_DECISIONS.md](HUMAN_DECISIONS.md) before adding a human gate or channel. Read [DESIGN_PHILOSOPHY.md](DESIGN_PHILOSOPHY.md) before adding public primitives. Use the examples under [../examples/workflows](../examples/workflows) as starting points.
 
 ## Verify changes
 

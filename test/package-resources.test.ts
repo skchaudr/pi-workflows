@@ -113,7 +113,10 @@ describe("Pi package resources", () => {
       "autoplan/SKILL.md",
       "monitor/SKILL.md",
       "parallel-slices/SKILL.md",
-      "pi-workflows/SKILL.md",
+      "piw-author/SKILL.md",
+      "piw-design/SKILL.md",
+      "piw-run/SKILL.md",
+      "piw-stages/SKILL.md",
       "sanity-check/SKILL.md",
     ]);
 
@@ -218,7 +221,7 @@ describe("Pi package resources", () => {
   });
 
   it("keeps local references in the workflow skill inside the package", async () => {
-    const skillPath = path.join(skillsRoot, "pi-workflows", "SKILL.md");
+    const skillPath = path.join(skillsRoot, "piw-run", "SKILL.md");
     const markdown = await fs.readFile(skillPath, "utf8");
     const links = [...markdown.matchAll(/\[[^\]]+\]\((\.\.\/\.\.\/[^)]+)\)/gu)]
       .map((match) => match[1])

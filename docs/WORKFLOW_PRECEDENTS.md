@@ -22,7 +22,7 @@ Agree on the task in conversation. Once it has a name and a proven procedure, th
 
 - **Direct operation** — Call the registered function with validated inputs. For one judgment, call the selected model with the bounded input and validate its reply. Neither needs a PIW start.
 - **Standalone generation** — From the task directory, render with `slices acp TASKS.py --dry-run`. Review the packet. With dispatch authority, pilot via `slices acp TASKS.py --only <id> --rex`. Check the receipt and output, then send only remaining IDs using `--only a,b`. One invocation can coordinate many workers.
-- **Durable operation** — Use the [workflow tool](../skills/pi-workflows/SKILL.md) to list available definitions when needed. Match the current input contract and authority, then issue one `start`. Save the returned run ID. Read `status` before recovering uncertain delivery. For protected decisions use the authorized human channel. Inside an active step, follow its request and submit the expected output using its exact identifiers. Never restart the outer workflow to complete a step.
+- **Durable operation** — Use the [workflow tool](../skills/piw-run/SKILL.md) to list available definitions when needed. Match the current input contract and authority, then issue one `start`. Save the returned run ID. Read `status` before recovering uncertain delivery. For protected decisions use the authorized human channel. Inside an active step, follow its request and submit the expected output using its exact identifiers. Never restart the outer workflow to complete a step.
 
 Historical run IDs below are evidence for design. Discover the current definition before invoking a new run.
 
@@ -63,12 +63,38 @@ On sab-mini five completed `mixed-talk` runs have human decisions recorded as ac
 - **Mini** · `20261210T091208195Z-traces-views-full-f8090c44` (definition digest prefix `CE7603509EDF`) completed 34 steps. Stage 3 routed fix → fix → pass. Review routed fix, final checks passed, and the second review returned `done_with_notes`. Read `grok-build-traces-wf/.pi/workflows/traces-views-full.workflow.ts`. Stored commits are `a249ba76`, `5f741526`, `0a4317f9` and `2f3e23e2`. The corresponding stage and review changes appear as `7117cad9`, `7330aa7d`, `2cf79e00`, `fdbc32b3` in Grok history.
 - **Air** · `aa-cli/workflows/base-slice.workflow.ts` ran as `20261210T092556216Z-base-slice-292760ab` and `20261212T152424581Z-base-slice-2abf63ff`. Their definition digest prefixes are `FEECE6C1A857` and `9F3F950C98D8`, respectively. Both checked context, built, integrated, verified, reviewed, presented a diff and recorded a land choice. The landed commits are `e865072` and `6562dfc`. The latter's install step explicitly skipped rebuilding because no hub source or manifest changed.
 
+### Ten slices from scout to live review
+
+On December 15–16 (UTC run IDs `20261216T02…`–`T03…`) on sab-air, Astra (Codex GPT-6.3) coordinated ten `grok-build` pager slices under PIW. Sonnet scouts chose their own excerpts with Read, Grep, Glob and a Gortex lookup command. Fable builders submitted code with zero project tool calls. Sonnet integrators wired the modules. The Mini built them and ran targeted tests. A Claude live review drove the installed UI.
+
+- **Scouts:** first pilot `20261216T021528502Z-scouts-8ec795e6`. Per-slice runs `scout-slice-*` from `20261216T022756…` to `20261216T023022…`. Runs `21c7ffc5` and `9779e812` failed only because the definition file changed while they were queued; they were restarted. Slice 9 submitted a bad path, received the validation error, corrected it and finished.
+- **Builders:** `build-slice-*` runs, ten returns. Each receipt shows one workflow-tool lookup and one submission.
+- **Integrators:** `integrate-slices-1d69b257`, `-8d2c3781`, `-bb7cec45`. The coordinator caught one wiring bug that tests missed: Pi workflows were launched through native ACPX.
+- **Live review:** `20261216T030658544Z-live-review-f159c861` revised the `plan-review` demo with multiline notes and approved version 2. It found a dead `d` key and overlapping hint rows, fixed in `grok-build@8005f527`.
+- **Landing:** `grok-build` commits `473c155f`–`b09691a9`. The release build was installed on both machines.
+
+Astra's own assessment of the scout gaps, verbatim:
+
+> I overstated the problem. The scouts were more capable than I gave them credit for.
+>
+> - **Slices 2, 3, 9:** Scouts actually found and read the missing files. My hardcoded roots prevented them from submitting those excerpts.
+> - **Slice 5:** Needed to follow Rust re-exports into neighboring crates.
+> - **Slice 6:** Correctly identified a missing data contract that required integration work.
+> - **Slices 7, 10:** Identified interfaces that hadn't been invented yet. Reasonable builder decisions.
+> - **Slice 8:** My additions duplicated information the scout already supplied.
+>
+> **My recommendation:** Give scouts repository-level source access, Gortex, grep, and the ability to follow dependencies across crates. Let them select excerpts themselves.
+>
+> The biggest mistake was restricting what scouts could submit after they had already successfully discovered it.
+
+**Let a scout submit what it can read. Treat its gaps as findings to route, not failures.** The stage guidance lives in the `piw-stages` skill.
+
 For an audit, use the relevant machine's `~/.pi/agent/workflows/state.sqlite` read-only. Join `runs` to `node_attempts` by `run_id`, inspect outputs via `output_hash = blobs.blob_hash`, and join `human_decisions` to `human_decision_resolutions` by `decision_id`. Native ACPX flow manifests live separately under `~/.acpx/flows/runs/`. Use the PIW server for live controls.
 
 ## Package the next capability
 
 1. Name the skill and the outcome. Check existing skills and workflow discovery first. Choose the smallest row above. Read [Workflow Essentials](WORKFLOW_ESSENTIALS.md) for current runtime constraints.
-2. Put required inputs, defaults, allowed sources, authority and the exact invocation in the skill. For a PIW skill, give one complete start example following [the operator guide](../skills/pi-workflows/SKILL.md). A step already inside a run fulfills its current request.
+2. Put required inputs, defaults, allowed sources, authority and the exact invocation in the skill. For a PIW skill, give one complete start example following [the operator guide](../skills/piw-run/SKILL.md). A step already inside a run fulfills its current request.
 3. Encode each step's inputs, permitted tools, output check and failure branch. Use deterministic steps for lookup and routing. Bound retries. Stop on missing authority or uncertain effects. Bind human decisions to the proposed action.
 4. Load the definition with the real loader. Exercise a realistic success, missing input, refusal and failed check as applicable. Verify the result in the user's client. Record any untested path.
 5. Save a short precedent when the run changes what the next operator should do. Append slice metrics to the [ledger](../skills/parallel-slices/references/runs.md). Keep private payloads in their original store.

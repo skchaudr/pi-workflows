@@ -163,8 +163,8 @@ describe.sequential("Pi package resource discovery", () => {
     expect(command(commands, "skill:monitor")?.sourceInfo?.path).toBe(
       path.join(repoRoot, "skills", "monitor", "SKILL.md"),
     );
-    expect(command(commands, "skill:pi-workflows")?.sourceInfo?.path).toBe(
-      path.join(repoRoot, "skills", "pi-workflows", "SKILL.md"),
+    expect(command(commands, "skill:piw-run")?.sourceInfo?.path).toBe(
+      path.join(repoRoot, "skills", "piw-run", "SKILL.md"),
     );
     expect(command(commands, "skill:sanity-check")?.sourceInfo?.path).toBe(
       path.join(repoRoot, "skills", "sanity-check", "SKILL.md"),
@@ -192,7 +192,7 @@ describe.sequential("Pi package resource discovery", () => {
     const commands = await getCommands([], tempDir);
 
     expect(command(commands, "workflow")).toBeDefined();
-    expect(command(commands, "skill:pi-workflows")).toBeDefined();
+    expect(command(commands, "skill:piw-run")).toBeDefined();
     expect(command(commands, "skill:monitor")).toBeUndefined();
   });
 
@@ -208,7 +208,7 @@ describe.sequential("Pi package resource discovery", () => {
     const commands = await getCommands([], tempDir);
 
     expect(command(commands, "workflow")).toBeDefined();
-    expect(command(commands, "skill:pi-workflows")).toBeUndefined();
+    expect(command(commands, "skill:piw-run")).toBeUndefined();
     expect(command(commands, "skill:monitor")).toBeUndefined();
     expect(command(commands, "skill:parallel-slices")).toBeUndefined();
   });
@@ -225,7 +225,7 @@ describe.sequential("Pi package resource discovery", () => {
     const commands = await getCommands([], tempDir);
 
     expect(command(commands, "workflow")).toBeUndefined();
-    expect(command(commands, "skill:pi-workflows")).toBeDefined();
+    expect(command(commands, "skill:piw-run")).toBeDefined();
     expect(command(commands, "skill:monitor")).toBeDefined();
     expect(command(commands, "skill:parallel-slices")).toBeDefined();
   });
