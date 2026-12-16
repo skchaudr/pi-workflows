@@ -1300,6 +1300,18 @@ fn merge_page(state: &mut Shared, receipt: &Value) -> Result<()> {
             view["stepStart"] = json!(start);
             view["stepTotal"] = json!(total);
             view["graphCursor"] = receipt.get("graphCursor").cloned().unwrap_or(json!(0));
+            // The view's graph history describes its own cursor (the latest
+            // step). Keep it only if this page sends one for the new cursor;
+            // otherwise decoding would prefer it over this page's graphSteps
+            // and replay would show every node's final status.
+            match receipt.get("graphHistory") {
+                Some(history) => view["graphHistory"] = history.clone(),
+                None => {
+                    if let Some(fields) = view.as_object_mut() {
+                        fields.remove("graphHistory");
+                    }
+                }
+            }
             view["takenTransitions"] = receipt
                 .get("takenTransitions")
                 .cloned()
@@ -2064,6 +2076,75 @@ mod tests {
             display_reason_value(&raw, loaded.as_deref()),
             Some(Value::String(content.to_string()))
         );
+    }
+
+    #[test]
+    fn a_steps_page_replaces_the_latest_graph_history() {
+        let mut state = Shared::default();
+        state.raw_views.insert(
+            "run-1".to_string(),
+            (
+                3,
+                3,
+                1,
+                json!({
+                    "state":{"steps":[],"updates":[]},
+                    "graphSteps":[{"nodeId":"one"},{"nodeId":"two"}],
+                    "graphCursor":1,
+                    "graphHistory":{
+                        "steps":[{"nodeId":"one"},{"nodeId":"two"}],
+                        "transitions":["one->two"]
+                    }
+                }),
+            ),
+        );
+        state
+            .page_requests
+            .insert(("run-1".to_string(), PageKind::Steps), 0);
+        merge_page(
+            &mut state,
+            &json!({
+                "schema":"pi-workflows.run-page.v1",
+                "runId":"run-1",
+                "revision":3,
+                "kind":"steps",
+                "cursor":0,
+                "start":0,
+                "total":2,
+                "items":[{"nodeId":"one"}],
+                "graphSteps":[{"nodeId":"one"}],
+                "graphCursor":0,
+                "takenTransitions":[]
+            }),
+        )
+        .unwrap();
+        let (_, _, _, view) = state.raw_views.get("run-1").unwrap();
+        assert!(view.get("graphHistory").is_none());
+        assert!(graph_history_value(view, None).is_none());
+        assert_eq!(view["graphSteps"], json!([{"nodeId":"one"}]));
+        assert_eq!(view["graphCursor"], 0);
+
+        let history = json!({"steps":[{"nodeId":"one"}],"transitions":[]});
+        merge_page(
+            &mut state,
+            &json!({
+                "schema":"pi-workflows.run-page.v1",
+                "runId":"run-1",
+                "revision":3,
+                "kind":"steps",
+                "cursor":0,
+                "start":0,
+                "total":2,
+                "items":[{"nodeId":"one"}],
+                "graphSteps":[{"nodeId":"one"}],
+                "graphCursor":0,
+                "graphHistory":history,
+                "takenTransitions":[]
+            }),
+        )
+        .unwrap();
+        let (_, _, _, view) = state.raw_views.get("run-1").unwrap();
+        assert_eq!(view["graphHistory"], history);
     }
 
     #[test]

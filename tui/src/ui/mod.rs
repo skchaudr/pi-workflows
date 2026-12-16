@@ -811,13 +811,25 @@ fn reconcile_selected_run(
 
 impl App {
     fn ensure_step_window(&mut self) {
-        let (Some(run_id), Some(position)) = (
-            self.selected_run.clone(),
-            self.replay.filter(|value| *value >= 0),
-        ) else {
+        let Some(run_id) = self.selected_run.clone() else {
             return;
         };
-        let cursor = position as u64;
+        let cursor = match self.replay {
+            Some(position) if position >= 0 => position as u64,
+            Some(_) => return,
+            // Back at latest after replay, the graph can still hold a replay
+            // page's cursor. Ask for the latest step's projection again.
+            None => {
+                let Some(data) = self.provider.data(&run_id) else {
+                    return;
+                };
+                let total = data.step_total;
+                if total == 0 || data.graph_cursor + 1 == total {
+                    return;
+                }
+                total - 1
+            }
+        };
         let loaded = self.provider.data(&run_id).is_some_and(|data| {
             step_projection_contains(
                 cursor,
@@ -914,23 +926,7 @@ impl App {
             let Some(event) = data.session_events.get(local as usize) else {
                 return;
             };
-            event
-                .get("stepIndex")
-                .and_then(Value::as_i64)
-                .unwrap_or_else(|| {
-                    event
-                        .get("at")
-                        .and_then(Value::as_str)
-                        .and_then(parse_timestamp_ms)
-                        .map_or(-1, |event_at| {
-                            let local = completed_step_at(&data.state.steps, event_at);
-                            if local < 0 {
-                                -1
-                            } else {
-                                data.step_start as i64 + local
-                            }
-                        })
-                })
+            event_step_index(&data.state.steps, data.step_start, event)
         };
         self.replay = Some(selected);
     }
@@ -1174,15 +1170,11 @@ impl App {
                 .rev()
                 .find(|(index, step)| *index as i64 <= upper && step.node_id == node_id)
                 .map(|(index, step)| {
-                    let temporal = data
-                        .session_events
-                        .iter()
-                        .rposition(|event| {
-                            event.get("attemptId").and_then(Value::as_str)
-                                == Some(step.attempt_id.as_str())
-                        })
-                        .map(|index| data.session_event_start as i64 + index as i64);
-                    (data.step_start as i64 + index as i64, temporal)
+                    let index = data.step_start as i64 + index as i64;
+                    (
+                        index,
+                        attempt_event_position(&data, &step.attempt_id, index),
+                    )
                 })
         };
         if let Some((index, temporal)) = selected {
@@ -1397,16 +1389,10 @@ impl App {
             };
             picked.map(|&index| {
                 let attempt_id = data.state.steps[index].attempt_id.as_str();
-                let temporal = data
-                    .session_events
-                    .iter()
-                    .rposition(|event| {
-                        event.get("attemptId").and_then(Value::as_str) == Some(attempt_id)
-                    })
-                    .map(|position| data.session_event_start as i64 + position as i64);
+                let global = data.step_start as i64 + index as i64;
                 (
-                    data.step_start as i64 + index as i64,
-                    temporal,
+                    global,
+                    attempt_event_position(&data, attempt_id, global),
                     attempts.iter().position(|i| *i == index).unwrap_or(0) + 1,
                     attempts.len(),
                 )
@@ -3035,6 +3021,57 @@ fn temporal_through_seq(events: &[Value], position: i64) -> u64 {
         .unwrap_or(0)
 }
 
+/// The step a session event replays to: its `stepIndex`, or else the last
+/// step that had finished when it was recorded (-1 before any step).
+fn event_step_index(steps: &[StepRecord], step_start: u64, event: &Value) -> i64 {
+    event
+        .get("stepIndex")
+        .and_then(Value::as_i64)
+        .unwrap_or_else(|| {
+            event
+                .get("at")
+                .and_then(Value::as_str)
+                .and_then(parse_timestamp_ms)
+                .map_or(-1, |event_at| {
+                    let local = completed_step_at(steps, event_at);
+                    if local < 0 {
+                        -1
+                    } else {
+                        step_start as i64 + local
+                    }
+                })
+        })
+}
+
+/// Temporal position of the attempt's last session event that replays to
+/// the attempt's own step. An agent session can keep emitting events after
+/// the workflow has moved on; those replay to a later step, so selecting the
+/// node would show the wrong step. `None` falls back to step-based replay.
+fn attempt_event_position(data: &RunData, attempt_id: &str, step_index: i64) -> Option<i64> {
+    own_step_event(
+        &data.state.steps,
+        data.step_start,
+        data.session_events,
+        attempt_id,
+        step_index,
+    )
+    .map(|position| data.session_event_start as i64 + position as i64)
+}
+
+/// Index in `events` of the attempt's last event that replays to `step_index`.
+fn own_step_event(
+    steps: &[StepRecord],
+    step_start: u64,
+    events: &[Value],
+    attempt_id: &str,
+    step_index: i64,
+) -> Option<usize> {
+    events.iter().rposition(|event| {
+        event.get("attemptId").and_then(Value::as_str) == Some(attempt_id)
+            && event_step_index(steps, step_start, event) == step_index
+    })
+}
+
 fn completed_step_at(steps: &[StepRecord], event_at: i64) -> i64 {
     steps
         .iter()
@@ -4483,14 +4520,15 @@ mod tests {
     use super::{
         cached_graph, centered_camera, clamp_camera_axis, collect_artifact_paths,
         completed_step_at, contains, current_progress_epoch, display_end_ms,
-        display_reason_content, graph_camera, graph_position_label, inspector_height_for_drag,
-        inspector_tab_label, inspector_tab_layout, loading_message, next_page_cursor, page_range,
-        parse_run_summary, progress_rates, push_human_decision_presentation,
-        reconcile_selected_run, resolve_remote_artifacts, resolved_inspector_height,
-        sidebar_width_for_drag, step_projection_contains, temporal_delay_from_page,
-        temporal_through_seq, trace_events_for_scope, valid_session_binding, GraphCacheKey,
-        GraphContent, GraphNodeStyle, InspectorTab, NodeBounds, Palette, Rect, RenderedGraph,
-        StepRecord, TemporalDelay, TraceScope, DEFAULT_NODE_STYLE,
+        display_reason_content, event_step_index, graph_camera, graph_position_label,
+        inspector_height_for_drag, inspector_tab_label, inspector_tab_layout, loading_message,
+        next_page_cursor, own_step_event, page_range, parse_run_summary, progress_rates,
+        push_human_decision_presentation, reconcile_selected_run, resolve_remote_artifacts,
+        resolved_inspector_height, sidebar_width_for_drag, step_projection_contains,
+        temporal_delay_from_page, temporal_through_seq, trace_events_for_scope,
+        valid_session_binding, GraphCacheKey, GraphContent, GraphNodeStyle, InspectorTab,
+        NodeBounds, Palette, Rect, RenderedGraph, StepRecord, TemporalDelay, TraceScope,
+        DEFAULT_NODE_STYLE,
     };
     use serde_json::json;
     use std::collections::HashMap;
@@ -4740,6 +4778,49 @@ mod tests {
         }];
         assert_eq!(completed_step_at(&steps, 1_767_225_603_000), -1);
         assert_eq!(completed_step_at(&steps, 1_767_225_605_000), 0);
+    }
+
+    #[test]
+    fn selecting_a_node_replays_to_its_own_step_not_later_session_events() {
+        let step = |attempt: &str, node: &str, finished: &str| StepRecord {
+            attempt_id: attempt.into(),
+            node_id: node.into(),
+            node_type: "agent".into(),
+            outcome: crate::state::types::NodeOutcome::Ok,
+            started_at: "2026-01-01T00:00:00.000Z".into(),
+            finished_at: finished.into(),
+            prompt: serde_json::Value::Null,
+            output: serde_json::Value::Null,
+            error: None,
+            conversation: None,
+            action: None,
+            settings_scope_id: None,
+            settings_change_number: None,
+            settings_hash: None,
+            assistant_message: None,
+        };
+        // Same shape as a real run: the review session kept emitting events
+        // after the route step that followed it had already finished.
+        let steps = vec![
+            step("check", "check", "2026-01-01T00:00:10.000Z"),
+            step("review", "review", "2026-01-01T00:00:20.000Z"),
+            step("route", "route", "2026-01-01T00:00:20.005Z"),
+        ];
+        let event = |attempt: &str, at: &str| serde_json::json!({"attemptId": attempt, "at": at});
+        let events = vec![
+            event("review", "2026-01-01T00:00:15.000Z"),
+            event("review", "2026-01-01T00:00:20.002Z"),
+            event("review", "2026-01-01T00:00:26.000Z"),
+        ];
+        assert_eq!(event_step_index(&steps, 0, &events[2]), 2);
+        assert_eq!(own_step_event(&steps, 0, &events, "review", 1), Some(1));
+        // Every event after the step finished belongs to a later step: fall
+        // back to step-based replay instead of jumping ahead.
+        assert_eq!(own_step_event(&steps, 0, &events[2..], "review", 1), None);
+        assert_eq!(
+            event_step_index(&steps, 0, &serde_json::json!({"stepIndex": 7})),
+            7
+        );
     }
 
     #[test]
