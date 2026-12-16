@@ -4483,7 +4483,10 @@ fn draw_transport(
         format_duration((end - start).max(0))
     });
     let view = data.map(|(data, bounded_index, at_latest)| {
-        let temporal = data.session_event_total > 0;
+        // Step-based replay (a node with no session event on its own step)
+        // has no event position; show the step instead of the last event.
+        let temporal =
+            data.session_event_total > 0 && (at_latest || options.temporal_replay.is_some());
         timeline::TimelineView {
             status: if at_latest {
                 data.display.status
