@@ -4,3 +4,4 @@ coverage/
 *.tgz
 *.log
 __pycache__/
+.DS_Store
