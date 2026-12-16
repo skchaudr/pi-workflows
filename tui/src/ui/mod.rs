@@ -8,6 +8,7 @@ mod controls;
 mod conversation;
 mod external_launch;
 mod graph;
+mod graph_list;
 mod graph_nav;
 mod help;
 mod node_modal;
@@ -23,10 +24,12 @@ mod trace_picker;
 use crate::client::RemoteRuns;
 use crate::client_commands::CommandOutcome;
 use crate::format::{format_duration, parse_timestamp_ms, sanitize_text};
+use crate::layout::layout_graph;
 use crate::layout::GraphLayout;
 use crate::protocol::{ClientRequest, PageKind};
 use crate::render::{
-    render_graph, render_graph_with_layout, GraphNodeStyle, GraphView, NodeBounds, RenderedGraph,
+    graph_rows, render_graph, render_graph_with_layout, GraphNodeStyle, GraphRow, GraphView,
+    NodeBounds, RenderedGraph,
 };
 use crate::session::{assess_capture, CaptureIntegrity};
 use crate::state::types::{
@@ -404,12 +407,15 @@ struct GraphCacheKey {
     graph_cursor: u64,
     at_latest: bool,
     node_style: GraphNodeStyle,
+    list_view: bool,
     elapsed_second: i64,
 }
 
 struct GraphCache {
     key: GraphCacheKey,
     rendered: Option<RenderedGraph>,
+    /// Topological list rows; set instead of `rendered` in list view.
+    rows: Option<Vec<GraphRow>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -451,6 +457,8 @@ struct App {
     last_play_step: Instant,
     playback_speed_index: usize,
     node_style: GraphNodeStyle,
+    /// Graph pane shows the topological node list instead of the canvas.
+    list_view: bool,
     follow: bool,
     /// Canvas coordinate shown at the viewport's top-left. Negative origins
     /// provide the padding needed to truly center edge nodes and small graphs.
@@ -654,6 +662,7 @@ fn create_app(
         last_play_step: Instant::now(),
         playback_speed_index: 0,
         node_style: DEFAULT_NODE_STYLE,
+        list_view: true,
         follow: true,
         graph_offset: (0, 0),
         graph_nodes: Vec::new(),
@@ -1282,6 +1291,80 @@ impl App {
 
     /// Move keyboard focus to a graph node, scroll it into view, and show it
     /// in the Inspector when it has run.
+    fn graph_list_rows(&self) -> Vec<GraphRow> {
+        self.graph_cache
+            .as_ref()
+            .and_then(|cache| cache.rows.clone())
+            .unwrap_or_default()
+    }
+
+    /// Move the replay cursor to the next (`forward`) or previous attempt of
+    /// the focused node, wrapping around. A node that ran once stays put.
+    fn cycle_attempt(&mut self, forward: bool) {
+        let (Some(run_id), Some(node_id)) = (self.selected_run.clone(), self.focused_node.clone())
+        else {
+            return;
+        };
+        let replay = self.replay;
+        let target = {
+            let Some(data) = self.provider.data(&run_id) else {
+                return;
+            };
+            let current = replay.unwrap_or(data.step_total as i64 - 1) - data.step_start as i64;
+            let attempts: Vec<usize> = data
+                .state
+                .steps
+                .iter()
+                .enumerate()
+                .filter(|(_, step)| step.node_id == node_id)
+                .map(|(index, _)| index)
+                .collect();
+            let picked = if forward {
+                attempts
+                    .iter()
+                    .find(|index| **index as i64 > current)
+                    .or(attempts.first())
+            } else {
+                attempts
+                    .iter()
+                    .rev()
+                    .find(|index| (**index as i64) < current)
+                    .or(attempts.last())
+            };
+            picked.map(|&index| {
+                let attempt_id = data.state.steps[index].attempt_id.as_str();
+                let temporal = data
+                    .session_events
+                    .iter()
+                    .rposition(|event| {
+                        event.get("attemptId").and_then(Value::as_str) == Some(attempt_id)
+                    })
+                    .map(|position| data.session_event_start as i64 + position as i64);
+                (
+                    data.step_start as i64 + index as i64,
+                    temporal,
+                    attempts.iter().position(|i| *i == index).unwrap_or(0) + 1,
+                    attempts.len(),
+                )
+            })
+        };
+        let Some((index, temporal, ordinal, total)) = target else {
+            self.notice = Some(Notice::warn("this node has not run yet"));
+            return;
+        };
+        self.temporal_replay = temporal;
+        if temporal.is_some() {
+            self.sync_step_to_temporal();
+        } else {
+            self.replay = Some(index);
+        }
+        self.playing = false;
+        self.follow = false;
+        self.notice = Some(Notice::info(format!(
+            "{node_id}: attempt {ordinal} of {total}"
+        )));
+    }
+
     fn focus_graph_node(&mut self, node_id: Option<String>) {
         let Some(node_id) = node_id else {
             return;
@@ -1620,8 +1703,7 @@ fn handle_key(app: &mut App, summaries: &[RunSummary], key: KeyEvent) {
         }
     }
     if let Some(action) = pane_zoom::classify_zoom_key(key, app.pane_layout.zoom) {
-        app.pane_layout
-            .apply_action(action, app.focus.pane_id());
+        app.pane_layout.apply_action(action, app.focus.pane_id());
         return;
     }
     match key.code {
@@ -1671,10 +1753,16 @@ fn handle_key(app: &mut App, summaries: &[RunSummary], key: KeyEvent) {
         KeyCode::Home | KeyCode::Char('g') => app.move_to_start(),
         KeyCode::End | KeyCode::Char('G') | KeyCode::Char('L') => app.rejoin_live(),
         KeyCode::Char('z') | KeyCode::Char('+') | KeyCode::Char('-') => {
-            app.node_style = match app.node_style {
-                GraphNodeStyle::Line => GraphNodeStyle::Box,
-                GraphNodeStyle::Box => GraphNodeStyle::Line,
-            };
+            // List → boxed canvas → compact canvas → list.
+            if app.list_view {
+                app.list_view = false;
+                app.node_style = GraphNodeStyle::Box;
+            } else if app.node_style == GraphNodeStyle::Box {
+                app.node_style = GraphNodeStyle::Line;
+            } else {
+                app.list_view = true;
+            }
+            app.graph_offset = (0, 0);
         }
         KeyCode::Char('f') => app.follow = !app.follow,
         KeyCode::Char('t') => app.select_inspector_tab(app.tab.next()),
@@ -1688,6 +1776,28 @@ fn handle_key(app: &mut App, summaries: &[RunSummary], key: KeyEvent) {
                 KeyCode::Down | KeyCode::Char('j') => app.select_run(summaries, 1),
                 _ => {}
             },
+            Focus::Graph if app.list_view => {
+                let rows = app.graph_list_rows();
+                let current = app.focused_node.as_deref();
+                let target = match key.code {
+                    KeyCode::Up | KeyCode::Char('k') => graph_list::step(&rows, current, false),
+                    KeyCode::Down | KeyCode::Char('j') => graph_list::step(&rows, current, true),
+                    KeyCode::Left | KeyCode::Char('h') => graph_list::upstream(&rows, current),
+                    KeyCode::Right | KeyCode::Char('l') => graph_list::downstream(&rows, current),
+                    _ => None,
+                };
+                match key.code {
+                    _ if target.is_some() => app.focus_graph_node(target),
+                    KeyCode::Char('n') | KeyCode::Char('N') => {
+                        app.cycle_attempt(key.code == KeyCode::Char('n'))
+                    }
+                    KeyCode::Char('0') => {
+                        app.graph_offset = (0, 0);
+                        app.follow = true;
+                    }
+                    _ => {}
+                }
+            }
             Focus::Graph => {
                 let (x, y) = app.graph_offset;
                 let shift = key.modifiers.contains(KeyModifiers::SHIFT);
@@ -2364,6 +2474,7 @@ fn draw(frame: &mut Frame, app: &mut App, summaries: &[RunSummary]) {
         temporal_node_id.or_else(|| selected_step.map(|step| step.node_id.as_str()))
     };
     let rendered_at = now_ms();
+    let list_view = app.list_view;
     let graph_projection_ready = selected_index < 0 || data.graph_cursor == selected_index as u64;
     let cache_key = GraphCacheKey {
         run_id: run_id.clone(),
@@ -2372,6 +2483,7 @@ fn draw(frame: &mut Frame, app: &mut App, summaries: &[RunSummary]) {
         graph_cursor: data.graph_cursor,
         at_latest,
         node_style,
+        list_view,
         elapsed_second: if at_latest && data.display.active_node(data.state).is_some() {
             rendered_at / 1_000
         } else {
@@ -2383,7 +2495,31 @@ fn draw(frame: &mut Frame, app: &mut App, summaries: &[RunSummary]) {
         .as_ref()
         .is_none_or(|cache| cache.key != cache_key)
     {
-        let rendered = graph_projection_ready
+        let rows = (graph_projection_ready && list_view)
+            .then(|| {
+                let computed;
+                let layout = match data.graph_layout {
+                    Some(layout) => layout,
+                    None => {
+                        computed = layout_graph(data.snapshot?);
+                        &computed
+                    }
+                };
+                let mut rows = graph_rows(&view, layout, render_index, at_latest, rendered_at)?;
+                // Server graph history keeps one record per node; count real
+                // attempts from the loaded step window up to the cursor.
+                let upto = (render_index + 1).clamp(0, steps.len() as i64) as usize;
+                for row in &mut rows {
+                    let seen = steps[..upto]
+                        .iter()
+                        .filter(|step| step.node_id == row.node_id)
+                        .count();
+                    row.attempts = row.attempts.max(seen);
+                }
+                Some(rows)
+            })
+            .flatten();
+        let rendered = (graph_projection_ready && !list_view)
             .then(|| {
                 data.graph_layout.map_or_else(
                     || render_graph(&view, render_index, at_latest, rendered_at, node_style),
@@ -2403,27 +2539,46 @@ fn draw(frame: &mut Frame, app: &mut App, summaries: &[RunSummary]) {
         app.graph_cache = Some(GraphCache {
             key: cache_key,
             rendered,
+            rows,
         });
     }
     let rendered_graph = app
         .graph_cache
         .as_ref()
         .and_then(|cache| cache.rendered.as_ref());
-    app.graph_nodes = rendered_graph
-        .map(|rendered| rendered.node_bounds.clone())
-        .unwrap_or_default();
     let inner_width = graph_rect.width.saturating_sub(2) as usize;
     let inner_height = graph_rect.height.saturating_sub(2) as usize;
+    let list = app
+        .graph_cache
+        .as_ref()
+        .and_then(|cache| cache.rows.as_ref())
+        .filter(|_| list_view)
+        .map(|rows| graph_list::build(rows, inner_width, &palette));
+    app.graph_nodes = match &list {
+        Some(list) => list.bounds.clone(),
+        None => rendered_graph
+            .map(|rendered| rendered.node_bounds.clone())
+            .unwrap_or_default(),
+    };
     let content_size = rendered_graph
         .map(|rendered| rendered.canvas.size())
         .unwrap_or_default();
     let graph_visible = graph_rect.width > 0 && graph_rect.height > 0;
     let mut offset = app.graph_offset;
-    if graph_visible {
+    if let Some(list) = list.as_ref().filter(|_| graph_visible) {
+        // One axis only: rows never move sideways and never pad past the ends.
+        let followed = followed_node_id
+            .filter(|_| follow)
+            .and_then(|node_id| list.bounds.iter().find(|node| node.node_id == node_id));
+        offset = (
+            0,
+            graph_list::scroll_to(followed, offset.1, list.lines.len(), inner_height, follow),
+        );
+        app.graph_offset = offset;
+    } else if graph_visible {
         if follow {
-            let focused = followed_node_id.and_then(|node_id| {
-                app.graph_nodes.iter().find(|node| node.node_id == node_id)
-            });
+            let focused = followed_node_id
+                .and_then(|node_id| app.graph_nodes.iter().find(|node| node.node_id == node_id));
             offset = centered_camera(focused, content_size, (inner_width, inner_height));
         }
         offset.0 = clamp_camera_axis(offset.0, content_size.0, inner_width);
@@ -2437,10 +2592,19 @@ fn draw(frame: &mut Frame, app: &mut App, summaries: &[RunSummary]) {
                 .render_runs_window(offset.0, offset.1, inner_width, inner_height)
         })
         .unwrap_or_else(|| vec![Vec::new(); inner_height]);
-    let lines: Vec<Line> = rows_runs
-        .iter()
-        .map(|runs| graph::viewport_line(runs, 0, inner_width, &palette))
-        .collect();
+    let lines: Vec<Line> = match &list {
+        Some(list) => list
+            .lines
+            .iter()
+            .skip(offset.1.max(0) as usize)
+            .take(inner_height)
+            .cloned()
+            .collect(),
+        None => rows_runs
+            .iter()
+            .map(|runs| graph::viewport_line(runs, 0, inner_width, &palette))
+            .collect(),
+    };
     let capture = capture_integrity(&data);
     let mut graph_flags = Vec::new();
     if follow {
@@ -2484,8 +2648,10 @@ fn draw(frame: &mut Frame, app: &mut App, summaries: &[RunSummary]) {
     let graph_block = Block::default()
         .borders(Borders::ALL)
         .title(graph_title)
-        .title_bottom(if focus == Focus::Graph {
-            " ←↓↑→ node · n/N cycle · Enter details · Shift+arrows pan "
+        .title_bottom(if focus == Focus::Graph && list_view {
+            " j/k node · h/l edge · n/N attempt · Enter details · z canvas "
+        } else if focus == Focus::Graph {
+            " ←↓↑→ node · n/N cycle · Enter details · Shift+arrows pan · z list "
         } else {
             ""
         })
@@ -2500,7 +2666,7 @@ fn draw(frame: &mut Frame, app: &mut App, summaries: &[RunSummary]) {
     let focused_bounds = app
         .focused_node
         .as_ref()
-        .filter(|_| focus == Focus::Graph)
+        .filter(|_| focus == Focus::Graph || list_view)
         .and_then(|node_id| app.graph_nodes.iter().find(|node| &node.node_id == node_id));
     if let Some(node) = focused_bounds {
         let left = (node.x - offset.0).max(0);

@@ -266,14 +266,26 @@ The server resolves expanded prompt and output fields from durable content. Loca
   `G` and `L` are its keyboard shortcuts.
 - Focus: Tab cycles Runs → Graph → Inspector; Shift+Tab cycles backwards. Click the full `[symbol Tab]`
   buttons, or use `t` or `1`–`4`, to change inspector tabs.
-- Graph: arrows or `hjkl` move to the nearest node in that direction, `n`/`N`
+- Graph list view (default): the graph pane shows one row per node in
+  topological order (layout rank, then the order inside the rank). A row shows
+  the rank, a fan-out connector for nodes that share a rank, the status glyph,
+  the node id, the type, the attempt count, and the duration. Switch branches,
+  fan-out, and loop edges (`↺`) show as `[label] → target` on the node row, or
+  as indented rows when the pane is too narrow. A taken edge has a `✓` mark.
+  The row order depends only on the definition, so replay and live updates
+  never reorder rows. `j`/`k` move down/up the list, `h`/`l` jump to the
+  upstream/downstream node along an edge (taken edges first), `n`/`N` move the
+  replay cursor to the next/previous attempt of the selected node, and `z`
+  switches to the canvas views.
+- Graph canvas views: arrows or `hjkl` move to the nearest node in that direction, `n`/`N`
   cycle nodes in reading order, and Enter opens a details popup for
   the node (status, timing, edges, definition, prompt, output). In the popup,
   Left/Right or `h`/`l` step to the previous/next executed step (repeat attempts included; nodes that never ran are skipped), `j`/`k` scroll, and
   Escape closes. Enter opens the same popup from the Runs pane. Keyboard moves may jump the replay forward to the node. Moving
   turns follow off and scrolls the node into view; a node that has run also
   shows its latest visible attempt. Shift+arrows pan, `0` resets, `f` toggles
-  centered follow, and `z`, `+`, or `-` switches boxed/compact density.
+  centered follow, and `z`, `+`, or `-` cycles list → boxed canvas → compact
+  canvas → list.
   Clicking a node selects its latest visible attempt. Dragging inside the
   graph pans.
 - Browser: `b` expands or collapses it. Up/Down or `j`/`k` selects a run. `/`

@@ -36,7 +36,7 @@ pub enum NodeStatus {
 }
 
 impl NodeStatus {
-    fn glyph(self) -> char {
+    pub fn glyph(self) -> char {
         match self {
             NodeStatus::Completed => '✓',
             NodeStatus::Failed => '✗',
@@ -49,7 +49,7 @@ impl NodeStatus {
         }
     }
 
-    fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             NodeStatus::Completed => "completed",
             NodeStatus::Failed => "failed",
@@ -62,7 +62,7 @@ impl NodeStatus {
         }
     }
 
-    fn style(self) -> CanvasStyle {
+    pub fn style(self) -> CanvasStyle {
         match self {
             NodeStatus::Completed => CanvasStyle::Ok,
             NodeStatus::Failed => CanvasStyle::Fail,
@@ -871,6 +871,132 @@ impl BackEdgeLanes {
 }
 
 /// The transition currently in flight, drawn in the active style.
+/// One edge as seen from a list row: the node at the other end, its switch
+/// case label, whether it closes a loop, and whether the run took it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GraphRowEdge {
+    pub node_id: String,
+    pub label: Option<String>,
+    pub is_back_edge: bool,
+    pub taken: bool,
+}
+
+/// One workflow node as a row of the topological list view. Rows come in
+/// layout order (rank, then the barycenter order inside the rank), which
+/// depends only on the immutable definition, so status changes and replay
+/// never reorder them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GraphRow {
+    pub node_id: String,
+    pub label: String,
+    pub rank: usize,
+    /// Position among the real nodes of the same rank, and their count.
+    pub rank_position: usize,
+    pub rank_size: usize,
+    pub type_badge: String,
+    pub type_style: CanvasStyle,
+    pub status: NodeStatus,
+    pub attempts: usize,
+    /// Elapsed or final duration; `—` when the node has not run.
+    pub elapsed: String,
+    pub detail: String,
+    pub is_start: bool,
+    pub is_end: bool,
+    pub incoming: Vec<GraphRowEdge>,
+    pub outgoing: Vec<GraphRowEdge>,
+}
+
+/// Rows for the topological list view, reusing the canvas renderer's status,
+/// attempt, and timing derivation so both views always agree.
+pub fn graph_rows(
+    view: &GraphView,
+    layout: &GraphLayout,
+    selected_step_index: i64,
+    at_latest_step: bool,
+    now_ms: i64,
+) -> Option<Vec<GraphRow>> {
+    view.snapshot?;
+    let state_steps = &view.state.steps;
+    let bounded_index = selected_step_index
+        .max(-1)
+        .min(state_steps.len() as i64 - 1);
+    let visible_steps = view
+        .graph_steps
+        .unwrap_or(&state_steps[0..(bounded_index + 1) as usize]);
+    let transitions = view.taken_transitions.map_or_else(
+        || taken_transitions(visible_steps),
+        |transitions| transitions.iter().cloned().collect(),
+    );
+    let edge_view = |edge: &GraphEdge, other: &str| GraphRowEdge {
+        node_id: other.to_string(),
+        label: edge.label.clone(),
+        is_back_edge: edge.is_back_edge,
+        taken: transitions.contains(&format!("{}->{}", edge.from, edge.to)),
+    };
+    let mut rows = Vec::new();
+    for (rank_index, rank) in layout.ranks.iter().enumerate() {
+        let nodes: Vec<&String> = rank
+            .iter()
+            .filter_map(|cell| match cell {
+                GraphCell::Node { node_id } => Some(node_id),
+                GraphCell::Virtual { .. } => None,
+            })
+            .collect();
+        for (position, node_id) in nodes.iter().enumerate() {
+            let cell = GraphCell::Node {
+                node_id: (*node_id).clone(),
+            };
+            let rendered = render_cell_text(
+                view,
+                &cell,
+                visible_steps,
+                at_latest_step,
+                now_ms,
+                GraphNodeStyle::Line,
+                CardShape {
+                    width: i64::MAX / 4,
+                    height: 1,
+                },
+            );
+            let node = view
+                .snapshot
+                .and_then(|snapshot| snapshot.nodes.get(node_id.as_str()));
+            let node_type = node
+                .and_then(|value| value.get("nodeType"))
+                .and_then(Value::as_str)
+                .unwrap_or("unknown");
+            rows.push(GraphRow {
+                node_id: (*node_id).clone(),
+                label: hierarchical_node_label(node_id, node),
+                rank: rank_index,
+                rank_position: position,
+                rank_size: nodes.len(),
+                type_badge: rendered.type_badge,
+                type_style: node_type_style(node_type, false),
+                status: rendered.status.unwrap_or(NodeStatus::Queued),
+                attempts: rendered.attempts,
+                elapsed: rendered.elapsed,
+                detail: rendered.detail,
+                is_start: rendered.is_start,
+                is_end: rendered.is_end,
+                incoming: layout
+                    .edges
+                    .iter()
+                    .filter(|edge| &edge.to == *node_id)
+                    .map(|edge| edge_view(edge, &edge.from))
+                    .collect(),
+                outgoing: layout
+                    .edges
+                    .iter()
+                    .filter(|edge| &edge.from == *node_id)
+                    .map(|edge| edge_view(edge, &edge.to))
+                    .collect(),
+            });
+        }
+    }
+    Some(rows)
+}
+
 fn derive_pair_in_flight(
     view: &GraphView,
     visible_steps: &[StepRecord],

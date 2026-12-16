@@ -19,7 +19,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 use ratatui::Frame;
 
-pub const FOOTER_KEYS: &str = "f: follow  z: density  ,: theme  ?: help  q: quit";
+pub const FOOTER_KEYS: &str = "f: follow  z: view  ,: theme  ?: help  q: quit";
 pub const FOOTER_KEYS_EMPTY: &str = " ,: theme  Tab: focus  ?: help  q: quit";
 
 pub const GROUP_ORDER: &[&str] = &[
@@ -107,6 +107,21 @@ pub const BINDINGS: &[Binding] = &[
     // Graph
     Binding {
         group: "Graph",
+        keys: "j / k (list view)",
+        action: "next / previous node in topological order",
+    },
+    Binding {
+        group: "Graph",
+        keys: "h / l (list view)",
+        action: "jump to the upstream / downstream node along an edge",
+    },
+    Binding {
+        group: "Graph",
+        keys: "n / N (list view)",
+        action: "next / previous attempt of the selected node",
+    },
+    Binding {
+        group: "Graph",
         keys: "arrows or hjkl",
         action: "move to the nearest node that way",
     },
@@ -138,7 +153,7 @@ pub const BINDINGS: &[Binding] = &[
     Binding {
         group: "Graph",
         keys: "z / + / -",
-        action: "Toggle boxed / compact node density",
+        action: "Cycle list / boxed canvas / compact canvas view",
     },
     // Runs
     Binding {
@@ -666,7 +681,7 @@ mod tests {
     fn footer_constants_match_exact_text() {
         assert_eq!(
             FOOTER_KEYS,
-            "f: follow  z: density  ,: theme  ?: help  q: quit"
+            "f: follow  z: view  ,: theme  ?: help  q: quit"
         );
         assert_eq!(FOOTER_KEYS_EMPTY, " ,: theme  Tab: focus  ?: help  q: quit");
     }
