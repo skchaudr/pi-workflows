@@ -15,6 +15,48 @@ use unicode_width::UnicodeWidthStr;
 
 /// Rank number, branch connector, status glyph, and their separators.
 const PREFIX_WIDTH: usize = 7;
+const NOT_RUN_GLYPH: char = '⊘';
+
+/// Symbol key for the list, shown in the graph pane's title bar.
+pub fn legend(palette: &Palette) -> Line<'static> {
+    let muted = Style::default().fg(palette.muted);
+    let mut spans = Vec::new();
+    for (glyph, status, text) in [
+        (
+            NodeStatus::Completed.glyph(),
+            Some(NodeStatus::Completed),
+            "done",
+        ),
+        (
+            NodeStatus::ReplayFocus.glyph(),
+            Some(NodeStatus::ReplayFocus),
+            "replay position",
+        ),
+        (
+            NodeStatus::Active.glyph(),
+            Some(NodeStatus::Active),
+            "running",
+        ),
+        (
+            NodeStatus::Queued.glyph(),
+            Some(NodeStatus::Queued),
+            "not reached yet",
+        ),
+        (NOT_RUN_GLYPH, None, "never ran"),
+    ] {
+        let style = status.map_or(muted, |status| {
+            fg(style_for(status.style(), palette), palette)
+        });
+        spans.push(Span::styled(format!(" {glyph}"), style));
+        spans.push(Span::styled(format!(" {text} "), muted));
+    }
+    spans.push(Span::styled(
+        " [case] → next ✓",
+        Style::default().fg(palette.success),
+    ));
+    spans.push(Span::styled(" branch taken ", muted));
+    Line::from(spans)
+}
 
 /// The list as drawable lines plus one hit/scroll target per node, in list
 /// coordinates (`y` = first line of the node, `height` = its line count).
@@ -110,7 +152,9 @@ fn edge_style(edge: &GraphRowEdge, palette: &Palette) -> Style {
     }
 }
 
-pub fn build(rows: &[GraphRow], width: usize, palette: &Palette) -> ListView {
+/// `run_finished` marks nodes that never ran in a finished run as "not run"
+/// instead of pending.
+pub fn build(rows: &[GraphRow], width: usize, run_finished: bool, palette: &Palette) -> ListView {
     let label_width = rows
         .iter()
         .map(|row| UnicodeWidthStr::width(row.label.as_str()))
@@ -128,6 +172,7 @@ pub fn build(rows: &[GraphRow], width: usize, palette: &Palette) -> ListView {
     for (index, row) in rows.iter().enumerate() {
         let top = lines.len();
         let status_style = fg(style_for(row.status.style(), palette), palette);
+        let not_run = run_finished && row.status == NodeStatus::Queued;
         let focused = matches!(row.status, NodeStatus::Active | NodeStatus::ReplayFocus);
         let label_style = match row.status {
             NodeStatus::Queued => muted,
@@ -136,20 +181,26 @@ pub fn build(rows: &[GraphRow], width: usize, palette: &Palette) -> ListView {
                 .add_modifier(Modifier::BOLD),
             _ => Style::default().fg(palette.text),
         };
-        let rank = if row.rank_position == 0 {
-            format!("{:>2} ", row.rank)
-        } else {
-            "   ".to_string()
-        };
+        let rank = "   ".to_string();
+        // Only repeats are worth a column entry.
         let attempts = match row.attempts {
-            0 => String::new(),
-            1 => "1×".to_string(),
+            0 | 1 => String::new(),
             count => format!("{count}×"),
         };
         let mut spans = vec![
             Span::styled(rank, muted),
             Span::styled(branch_glyph(row), muted),
-            Span::styled(format!("{} ", row.status.glyph()), status_style),
+            Span::styled(
+                format!(
+                    "{} ",
+                    if not_run {
+                        NOT_RUN_GLYPH
+                    } else {
+                        row.status.glyph()
+                    }
+                ),
+                status_style,
+            ),
             Span::styled(pad(&fit(&row.label, label_width), label_width), label_style),
             Span::raw("  "),
             Span::styled(
@@ -159,7 +210,14 @@ pub fn build(rows: &[GraphRow], width: usize, palette: &Palette) -> ListView {
             Span::styled(format!("  {:>3}", attempts), muted),
             Span::styled(format!("  {:>7}", row.elapsed), status_style),
         ];
-        if focused || !matches!(row.status, NodeStatus::Completed | NodeStatus::Queued) {
+        // The glyph legend explains completed, pending and the replay
+        // position; spell out only the states that need attention.
+        if !not_run
+            && !matches!(
+                row.status,
+                NodeStatus::Completed | NodeStatus::Queued | NodeStatus::ReplayFocus
+            )
+        {
             spans.push(Span::styled(
                 format!("  {}", row.status.label()),
                 status_style,
@@ -171,6 +229,14 @@ pub fn build(rows: &[GraphRow], width: usize, palette: &Palette) -> ListView {
             .into_iter()
             .map(|edge| (edge_text(edge), edge_style(edge, palette)))
             .collect();
+        let switch = row
+            .switch_on
+            .as_deref()
+            .filter(|_| !edges.is_empty())
+            .map(|on| format!("  if {}:", sanitize_text(on)));
+        if let Some(switch) = &switch {
+            spans.push(Span::styled(switch.clone(), muted));
+        }
         let used: usize = spans.iter().map(|span| span.width()).sum();
         let inline: usize = edges
             .iter()
@@ -183,6 +249,18 @@ pub fn build(rows: &[GraphRow], width: usize, palette: &Palette) -> ListView {
             for (text, style) in &edges {
                 spans.push(Span::styled(format!("  {text}"), *style));
             }
+        }
+        // A switch row already says which way it went.
+        for (key, value) in row.verdicts.iter().filter(|_| row.switch_on.is_none()) {
+            let color = if *value {
+                palette.success
+            } else {
+                palette.warning
+            };
+            spans.push(Span::styled(
+                format!("  {}: {value}", sanitize_text(key)),
+                Style::default().fg(color).add_modifier(Modifier::BOLD),
+            ));
         }
         if !row.detail.is_empty() {
             spans.push(Span::styled(format!("  {}", row.detail), muted));
@@ -304,6 +382,8 @@ mod tests {
             attempts: 0,
             elapsed: "—".to_string(),
             detail: String::new(),
+            switch_on: None,
+            verdicts: Vec::new(),
             is_start: rank == 0,
             is_end: false,
             incoming: Vec::new(),
@@ -341,7 +421,7 @@ mod tests {
     #[test]
     fn every_node_gets_exactly_one_bounds_entry_in_order() {
         let rows = diamond();
-        let view = build(&rows, 80, &Palette::catppuccin());
+        let view = build(&rows, 80, false, &Palette::catppuccin());
         let ids: Vec<_> = view.bounds.iter().map(|b| b.node_id.as_str()).collect();
         assert_eq!(ids, ["start", "a", "b", "end"]);
         let covered: i64 = view.bounds.iter().map(|b| b.height).sum();
@@ -352,9 +432,45 @@ mod tests {
     }
 
     #[test]
+    fn unrun_nodes_show_the_never_ran_glyph_only_once_the_run_has_finished() {
+        let mut rows = diamond();
+        rows[0].status = NodeStatus::Completed;
+        rows[0].attempts = 1;
+        rows[1].status = NodeStatus::Completed;
+        rows[1].attempts = 3;
+        let finished = build(&rows, 160, true, &Palette::catppuccin());
+        let running = build(&rows, 160, false, &Palette::catppuccin());
+        let line = |view: &ListView, id: &str| {
+            let bounds = view.bounds.iter().find(|b| b.node_id == id).unwrap();
+            text(&view.lines[bounds.y as usize])
+        };
+        assert!(line(&finished, "b").contains("⊘ b"));
+        assert!(line(&running, "b").contains("· b"));
+        // A single attempt adds no noise; repeats are counted.
+        assert!(!line(&finished, "start").contains("1×"));
+        assert!(line(&finished, "a").contains("3×"));
+    }
+
+    #[test]
+    fn boolean_outputs_show_on_the_row_except_for_switches() {
+        let mut rows = diamond();
+        rows[1].verdicts = vec![("accepted".into(), false)];
+        rows[0].verdicts = vec![("pass".into(), true)];
+        rows[0].switch_on = Some("$.pass".into());
+        let view = build(&rows, 160, false, &Palette::catppuccin());
+        let line = |id: &str| {
+            let bounds = view.bounds.iter().find(|b| b.node_id == id).unwrap();
+            text(&view.lines[bounds.y as usize])
+        };
+        assert!(line("a").contains("accepted: false"), "{}", line("a"));
+        assert!(line("start").contains("if $.pass:"), "{}", line("start"));
+        assert!(!line("start").contains("pass: true"), "{}", line("start"));
+    }
+
+    #[test]
     fn branch_labels_and_loops_render_as_edge_rows() {
         let rows = diamond();
-        let view = build(&rows, 80, &Palette::catppuccin());
+        let view = build(&rows, 80, false, &Palette::catppuccin());
         let all: Vec<String> = view.lines.iter().map(text).collect();
         assert!(
             all.iter().any(|line| line.contains("[left] → a ✓")),
@@ -378,13 +494,13 @@ mod tests {
     #[test]
     fn edges_go_inline_when_they_fit_and_below_when_they_do_not() {
         let rows = diamond();
-        let wide = build(&rows, 160, &Palette::catppuccin());
+        let wide = build(&rows, 160, false, &Palette::catppuccin());
         assert_eq!(
             wide.lines.len(),
             rows.len(),
             "all edges inline at 160 columns"
         );
-        let narrow = build(&rows, 40, &Palette::catppuccin());
+        let narrow = build(&rows, 40, false, &Palette::catppuccin());
         assert!(
             narrow.lines.len() > rows.len(),
             "edges wrap to rows at 40 columns"
@@ -397,12 +513,12 @@ mod tests {
     }
 
     #[test]
-    fn fan_out_shares_a_rank_number_and_uses_connectors() {
+    fn fan_out_uses_connectors_without_rank_numbers() {
         let rows = diamond();
-        let view = build(&rows, 80, &Palette::catppuccin());
+        let view = build(&rows, 80, false, &Palette::catppuccin());
         let a = text(&view.lines[view.bounds[1].y as usize]);
         let b = text(&view.lines[view.bounds[2].y as usize]);
-        assert!(a.starts_with(" 1 ┌ "), "{a}");
+        assert!(a.starts_with("   ┌ "), "{a}");
         assert!(b.starts_with("   └ "), "{b}");
     }
 
@@ -505,7 +621,7 @@ mod tests {
                         );
                     }
                 }
-                let view = build(&rows, 60, &Palette::catppuccin());
+                let view = build(&rows, 60, false, &Palette::catppuccin());
                 assert_eq!(view.bounds.len(), rows.len(), "fixture {name}");
             }
         }

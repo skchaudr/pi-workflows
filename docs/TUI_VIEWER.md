@@ -128,7 +128,7 @@ the browser.
   Narrow terminals pan over the fixed graph. Compact line nodes remain
   available with `z`. Start `▶` and terminal `■` markers sit outside the card.
   Branch labels remain on edges and loops use a right-hand gutter.
-- **Inspector:** Steps, Trace, Conversation, and Info tabs. Each tab is a
+- **Inspector:** Steps (Node in the list view), Trace, Conversation, and Info tabs. Each tab is a
   bracketed symbol button with a full-label mouse target; the selected tab uses
   the accent surface. Steps can expand to full prompt, output, timestamps,
   error, action data, and the settings scope and change number used by that
@@ -261,22 +261,36 @@ The server resolves expanded prompt and output fields from durable content. Loca
 
 ## Interaction
 
-- Replay: `[`/`]` previous/next, Space play/pause, Home or `g` to start, End
-  to jump to latest, and `{`/`}` to change speed. Active runs also show Live;
-  `G` and `L` are its keyboard shortcuts.
+- Replay: `[`/`]` move one workflow step back/forward and land where that
+  step finished; `(`/`)` move one recorded session event back/forward. Space
+  plays/pauses, Home or `g` moves to the start, End moves to latest, and
+  `{`/`}` change speed. Active runs also show Live; `G` and `L` are its
+  keyboard shortcuts. The timeline always names the step (`step 4/18`), and
+  adds the event (`· event 41/210`) when replay stands on a recorded event.
 - Focus: Tab cycles Runs → Graph → Inspector; Shift+Tab cycles backwards. Click the full `[symbol Tab]`
   buttons, or use `t` or `1`–`4`, to change inspector tabs.
 - Graph list view (default): the graph pane shows one row per node in
   topological order (layout rank, then the order inside the rank). A row shows
-  the rank, a fan-out connector for nodes that share a rank, the status glyph,
-  the node id, the type, the attempt count, and the duration. Switch branches,
-  fan-out, and loop edges (`↺`) show as `[label] → target` on the node row, or
-  as indented rows when the pane is too narrow. A taken edge has a `✓` mark.
+  a fan-out connector for nodes that share a rank, the status glyph, the node
+  id, the type, the attempt count when the node ran more than once, and the
+  duration. Switch branches, fan-out, and loop edges (`↺`) show as
+  `[label] → target` on the node row, after `if <value>:` for a switch, or as indented rows when the pane is too
+  narrow. A taken edge has a `✓` mark. Nodes that never ran in a finished run
+  show `⊘` (never ran). The title bar carries a symbol key when the pane is wide
+  enough, and the help screen lists every symbol. The graph pane shrinks to
+  the list so the inspector gets the rest of the height, unless the split was
+  resized by hand.
   The row order depends only on the definition, so replay and live updates
-  never reorder rows. `j`/`k` move down/up the list, `h`/`l` jump to the
-  upstream/downstream node along an edge (taken edges first), `n`/`N` move the
-  replay cursor to the next/previous attempt of the selected node, and `z`
-  switches to the canvas views.
+  never reorder rows. `j`/`k` move down/up the list and `h`/`l` jump to the
+  upstream/downstream node along an edge (taken edges first). Selecting a node,
+  by key or click, never moves the replay position: the first inspector tab,
+  Node, shows the selected node's details at the replay position (status,
+  attempt, timing, routing, then the output and prompt as plain text, with
+  timestamps, ids and the definition below them), and Trace
+  and Conversation follow the same attempt. `n`/`N` choose which attempt the
+  inspector shows. While follow is on, the selection tracks the replay
+  position; selecting a node turns follow off, and `[`/`]`, `G`, or `f` turn
+  it back on. `z` switches to the canvas views.
 - Graph canvas views: arrows or `hjkl` move to the nearest node in that direction, `n`/`N`
   cycle nodes in reading order, and Enter opens a details popup for
   the node (status, timing, edges, definition, prompt, output). In the popup,

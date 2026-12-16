@@ -19,13 +19,16 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 use ratatui::Frame;
 
-pub const FOOTER_KEYS: &str = "f: follow  z: view  ,: theme  ?: help  q: quit";
+pub const FOOTER_KEYS: &str = "?: help  q: quit  [ ]: step  f: follow  z: view  ,: theme";
 pub const FOOTER_KEYS_EMPTY: &str = " ,: theme  Tab: focus  ?: help  q: quit";
 
 pub const GROUP_ORDER: &[&str] = &[
     "Replay",
     "Focus",
+    "Graph (list view)",
+    "Graph (canvas view)",
     "Graph",
+    "Symbols",
     "Runs",
     "Inspector",
     "Run control",
@@ -46,7 +49,12 @@ pub const BINDINGS: &[Binding] = &[
     Binding {
         group: "Replay",
         keys: "[ / ]",
-        action: "Step back / forward",
+        action: "One workflow step back / forward",
+    },
+    Binding {
+        group: "Replay",
+        keys: "( / )",
+        action: "One recorded event back / forward (finer than a step)",
     },
     Binding {
         group: "Replay",
@@ -106,34 +114,44 @@ pub const BINDINGS: &[Binding] = &[
     },
     // Graph
     Binding {
-        group: "Graph",
-        keys: "j / k (list view)",
+        group: "Graph (list view)",
+        keys: "j / k",
         action: "next / previous node in topological order",
     },
     Binding {
-        group: "Graph",
-        keys: "h / l (list view)",
+        group: "Graph (list view)",
+        keys: "h / l",
         action: "jump to the upstream / downstream node along an edge",
     },
     Binding {
-        group: "Graph",
-        keys: "n / N (list view)",
+        group: "Graph (list view)",
+        keys: "n / N",
         action: "next / previous attempt of the selected node",
     },
     Binding {
-        group: "Graph",
+        group: "Graph (canvas view)",
         keys: "arrows or hjkl",
         action: "move to the nearest node that way",
     },
     Binding {
-        group: "Graph",
+        group: "Graph (canvas view)",
         keys: "Shift+arrows",
         action: "pan the graph",
     },
     Binding {
-        group: "Graph",
+        group: "Graph (canvas view)",
         keys: "n / N",
         action: "next / previous node",
+    },
+    Binding {
+        group: "Graph (canvas view)",
+        keys: "0",
+        action: "Reset pan and enable follow",
+    },
+    Binding {
+        group: "Graph",
+        keys: "f",
+        action: "Keep the replay position in view (follow)",
     },
     Binding {
         group: "Graph",
@@ -142,18 +160,53 @@ pub const BINDINGS: &[Binding] = &[
     },
     Binding {
         group: "Graph",
-        keys: "0",
-        action: "Reset pan and enable follow",
-    },
-    Binding {
-        group: "Graph",
-        keys: "f",
-        action: "Toggle centered follow",
-    },
-    Binding {
-        group: "Graph",
         keys: "z / + / -",
         action: "Cycle list / boxed canvas / compact canvas view",
+    },
+    Binding {
+        group: "Symbols",
+        keys: "✓  ✗",
+        action: "step done / failed",
+    },
+    Binding {
+        group: "Symbols",
+        keys: "◆",
+        action: "the replay position: the step the timeline points at",
+    },
+    Binding {
+        group: "Symbols",
+        keys: "◐",
+        action: "running now",
+    },
+    Binding {
+        group: "Symbols",
+        keys: "·",
+        action: "not reached yet at the replay position",
+    },
+    Binding {
+        group: "Symbols",
+        keys: "⊘",
+        action: "never ran (the run finished without it)",
+    },
+    Binding {
+        group: "Symbols",
+        keys: "[case] → x ✓",
+        action: "the branch the run took (dim: not taken)",
+    },
+    Binding {
+        group: "Symbols",
+        keys: "↺",
+        action: "a loop back to an earlier step",
+    },
+    Binding {
+        group: "Symbols",
+        keys: "2×",
+        action: "the step ran twice; n / N picks the attempt shown",
+    },
+    Binding {
+        group: "Symbols",
+        keys: "┌ │ └",
+        action: "alternative branches at the same depth",
     },
     // Runs
     Binding {
@@ -538,12 +591,17 @@ mod tests {
             ("Traces and source", "y", "copy the run id to the clipboard"),
             ("General", "?", "this help"),
             (
-                "Graph",
+                "Graph (canvas view)",
                 "arrows or hjkl",
                 "move to the nearest node that way",
             ),
-            ("Graph", "Shift+arrows", "pan the graph"),
-            ("Graph", "n / N", "next / previous node"),
+            ("Graph (canvas view)", "Shift+arrows", "pan the graph"),
+            ("Graph (canvas view)", "n / N", "next / previous node"),
+            (
+                "Graph (list view)",
+                "n / N",
+                "next / previous attempt of the selected node",
+            ),
             (
                 "Graph",
                 "Enter",
@@ -681,7 +739,7 @@ mod tests {
     fn footer_constants_match_exact_text() {
         assert_eq!(
             FOOTER_KEYS,
-            "f: follow  z: view  ,: theme  ?: help  q: quit"
+            "?: help  q: quit  [ ]: step  f: follow  z: view  ,: theme"
         );
         assert_eq!(FOOTER_KEYS_EMPTY, " ,: theme  Tab: focus  ?: help  q: quit");
     }

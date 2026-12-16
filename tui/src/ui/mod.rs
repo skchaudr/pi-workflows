@@ -359,6 +359,14 @@ impl InspectorTab {
 
     const ALL: [Self; 4] = [Self::Steps, Self::Trace, Self::Conversation, Self::Info];
 
+    /// In list view the first tab shows the selected node, not a step list.
+    fn title_in(self, list_view: bool) -> &'static str {
+        match self {
+            InspectorTab::Steps if list_view => "Node",
+            other => other.title(),
+        }
+    }
+
     fn title(self) -> &'static str {
         match self {
             InspectorTab::Steps => "Steps",
@@ -531,6 +539,12 @@ struct App {
     graph_nodes: Vec<NodeBounds>,
     /// Keyboard focus in the graph pane; may be a node that has not run yet.
     focused_node: Option<String>,
+    /// List view: the attempt of `focused_node` the inspector shows (`n`/`N`).
+    /// `None` shows the node's latest attempt at the replay position.
+    inspected_attempt: Option<String>,
+    /// List view: lines the last frame drew, so the graph pane can shrink to
+    /// its content and give the inspector the rest.
+    list_line_count: usize,
     node_modal: Option<NodeModal>,
     graph_cache: Option<GraphCache>,
     dragging: Option<DragTarget>,
@@ -732,6 +746,8 @@ fn create_app(
         graph_offset: (0, 0),
         graph_nodes: Vec::new(),
         focused_node: None,
+        inspected_attempt: None,
+        list_line_count: 0,
         node_modal: None,
         graph_cache: None,
         dragging: None,
@@ -1019,7 +1035,56 @@ impl App {
         }
     }
 
+    /// `[`: one workflow step back. Lands where that step finished, so the
+    /// graph, timeline and conversation agree; the selection follows it.
     fn step_back(&mut self) {
+        self.move_by_step(-1);
+    }
+
+    /// `]`: one workflow step forward; past the last step rejoins latest.
+    fn step_forward(&mut self) {
+        self.move_by_step(1);
+    }
+
+    fn move_by_step(&mut self, delta: i64) {
+        let Some(run_id) = self.selected_run.clone() else {
+            return;
+        };
+        let replay = self.replay;
+        let target = {
+            let Some(data) = self.provider.data(&run_id) else {
+                return;
+            };
+            let steps = data.step_total as i64;
+            let current = replay.unwrap_or(steps - 1);
+            let target = (current + delta).max(-1);
+            if delta > 0 && (replay.is_none() || target >= steps - 1) {
+                None
+            } else {
+                let temporal = if target < 0 {
+                    (data.session_event_total > 0).then_some(-1)
+                } else {
+                    target
+                        .checked_sub(data.step_start as i64)
+                        .and_then(|local| data.state.steps.get(local as usize))
+                        .and_then(|step| attempt_event_position(&data, &step.attempt_id, target))
+                };
+                Some((target, temporal))
+            }
+        };
+        match target {
+            None => self.rejoin_live(),
+            Some((target, temporal)) => {
+                self.replay = Some(target);
+                self.temporal_replay = temporal;
+                self.playing = false;
+                self.follow = true;
+            }
+        }
+    }
+
+    /// `(`: one recorded session event back.
+    fn event_back(&mut self) {
         let (steps, temporal_events, _) = self.replay_counts();
         if temporal_events > 0 {
             let current = self.temporal_replay.unwrap_or(temporal_events - 1);
@@ -1032,7 +1097,8 @@ impl App {
         self.playing = false;
     }
 
-    fn step_forward(&mut self) {
+    /// `)`: one recorded session event forward.
+    fn event_forward(&mut self) {
         let (steps, temporal_events, _) = self.replay_counts();
         if temporal_events > 0 {
             match self.temporal_replay {
@@ -1354,65 +1420,59 @@ impl App {
             .unwrap_or_default()
     }
 
-    /// Move the replay cursor to the next (`forward`) or previous attempt of
-    /// the focused node, wrapping around. A node that ran once stays put.
+    /// List view: show the next (`forward`) or previous attempt of the
+    /// focused node in the inspector, wrapping around. Only attempts that have
+    /// happened at the replay position count. The replay position stays put.
     fn cycle_attempt(&mut self, forward: bool) {
         let (Some(run_id), Some(node_id)) = (self.selected_run.clone(), self.focused_node.clone())
         else {
             return;
         };
         let replay = self.replay;
-        let target = {
+        let current = self.inspected_attempt.clone();
+        let picked = {
             let Some(data) = self.provider.data(&run_id) else {
                 return;
             };
-            let current = replay.unwrap_or(data.step_total as i64 - 1) - data.step_start as i64;
-            let attempts: Vec<usize> = data
-                .state
-                .steps
-                .iter()
-                .enumerate()
-                .filter(|(_, step)| step.node_id == node_id)
-                .map(|(index, _)| index)
-                .collect();
-            let picked = if forward {
-                attempts
-                    .iter()
-                    .find(|index| **index as i64 > current)
-                    .or(attempts.first())
-            } else {
-                attempts
-                    .iter()
-                    .rev()
-                    .find(|index| (**index as i64) < current)
-                    .or(attempts.last())
-            };
-            picked.map(|&index| {
-                let attempt_id = data.state.steps[index].attempt_id.as_str();
-                let global = data.step_start as i64 + index as i64;
-                (
-                    global,
-                    attempt_event_position(&data, attempt_id, global),
-                    attempts.iter().position(|i| *i == index).unwrap_or(0) + 1,
-                    attempts.len(),
-                )
+            let attempts = visible_attempts(&data, &node_id, replay);
+            let position = current
+                .as_deref()
+                .and_then(|id| attempts.iter().position(|step| step.attempt_id == id))
+                .unwrap_or(attempts.len().saturating_sub(1));
+            (!attempts.is_empty()).then(|| {
+                let next = if forward {
+                    (position + 1) % attempts.len()
+                } else {
+                    (position + attempts.len() - 1) % attempts.len()
+                };
+                (attempts[next].attempt_id.clone(), next + 1, attempts.len())
             })
         };
-        let Some((index, temporal, ordinal, total)) = target else {
-            self.notice = Some(Notice::warn("this node has not run yet"));
+        let Some((attempt_id, ordinal, total)) = picked else {
+            self.notice = Some(Notice::warn(format!(
+                "{node_id} has not run at this replay position"
+            )));
             return;
         };
-        self.temporal_replay = temporal;
-        if temporal.is_some() {
-            self.sync_step_to_temporal();
-        } else {
-            self.replay = Some(index);
-        }
-        self.playing = false;
-        self.follow = false;
+        self.inspected_attempt = Some(attempt_id);
+        self.inspector_scroll = 0;
         self.notice = Some(Notice::info(format!(
             "{node_id}: attempt {ordinal} of {total}"
         )));
+    }
+
+    /// List view: select a node without moving the replay position. The
+    /// inspector shows the node's latest attempt at that position.
+    fn select_list_node(&mut self, node_id: Option<String>) {
+        let Some(node_id) = node_id else {
+            return;
+        };
+        if self.focused_node.as_deref() != Some(node_id.as_str()) {
+            self.inspected_attempt = None;
+            self.inspector_scroll = 0;
+        }
+        self.focused_node = Some(node_id);
+        self.follow = false;
     }
 
     fn graph_viewport(&self) -> (usize, usize) {
@@ -1474,7 +1534,11 @@ impl App {
         let run_id = self.selected_run.clone()?;
         let replay = self.replay;
         let data = self.provider.data(&run_id)?;
-        let detail = node_detail(&data, &node_id, replay);
+        let attempt = self
+            .inspected_attempt
+            .clone()
+            .filter(|_| self.list_view && self.focused_node.as_deref() == Some(node_id.as_str()));
+        let detail = node_detail(&data, &node_id, replay, attempt.as_deref());
         let ids: Vec<&str> = data
             .state
             .steps
@@ -1804,6 +1868,8 @@ fn handle_key(app: &mut App, summaries: &[RunSummary], key: KeyEvent) {
         // Replay transport (global).
         KeyCode::Char('[') => app.step_back(),
         KeyCode::Char(']') => app.step_forward(),
+        KeyCode::Char('(') => app.event_back(),
+        KeyCode::Char(')') => app.event_forward(),
         KeyCode::Char('{') => app.slower_playback(),
         KeyCode::Char('}') => app.faster_playback(),
         KeyCode::Char(' ') => app.apply_timeline_action(timeline::TimelineAction::TogglePlayback),
@@ -1844,7 +1910,7 @@ fn handle_key(app: &mut App, summaries: &[RunSummary], key: KeyEvent) {
                     _ => None,
                 };
                 match key.code {
-                    _ if target.is_some() => app.focus_graph_node(target),
+                    _ if target.is_some() => app.select_list_node(target),
                     KeyCode::Char('n') | KeyCode::Char('N') => {
                         app.cycle_attempt(key.code == KeyCode::Char('n'))
                     }
@@ -1976,14 +2042,14 @@ fn contains(rect: Rect, x: u16, y: u16) -> bool {
     x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height
 }
 
-fn inspector_tab_label(tab: InspectorTab, available_width: u16) -> String {
+fn inspector_tab_label(tab: InspectorTab, available_width: u16, list_view: bool) -> String {
     if available_width >= 48 {
-        controls::button_label(tab.symbol(), tab.title())
+        controls::button_label(tab.symbol(), tab.title_in(list_view))
     } else if available_width >= 39 {
         let title = if tab == InspectorTab::Conversation {
             "Chat"
         } else {
-            tab.title()
+            tab.title_in(list_view)
         };
         controls::button_label(tab.symbol(), title)
     } else {
@@ -1991,12 +2057,12 @@ fn inspector_tab_label(tab: InspectorTab, available_width: u16) -> String {
     }
 }
 
-fn inspector_tab_layout(area: Rect) -> Vec<InspectorTabHit> {
+fn inspector_tab_layout(area: Rect, list_view: bool) -> Vec<InspectorTabHit> {
     let mut hits = Vec::with_capacity(InspectorTab::ALL.len());
     let mut x = area.x;
     let right = area.right();
     for tab in InspectorTab::ALL {
-        let label = inspector_tab_label(tab, area.width);
+        let label = inspector_tab_label(tab, area.width, list_view);
         let width = label.chars().count() as u16;
         if width == 0 || x.saturating_add(width) > right {
             break;
@@ -2014,15 +2080,16 @@ fn render_inspector_tabs(
     frame: &mut Frame,
     area: Rect,
     selected: InspectorTab,
+    list_view: bool,
     palette: &Palette,
 ) -> Vec<InspectorTabHit> {
     frame.render_widget(
         Paragraph::new("").style(Style::default().bg(palette.panel_bg)),
         area,
     );
-    let hits = inspector_tab_layout(area);
+    let hits = inspector_tab_layout(area, list_view);
     for hit in &hits {
-        let label = inspector_tab_label(hit.tab, area.width);
+        let label = inspector_tab_label(hit.tab, area.width, list_view);
         frame.render_widget(
             Paragraph::new(label).style(controls::button_style(palette, hit.tab == selected)),
             hit.rect,
@@ -2261,9 +2328,14 @@ fn handle_mouse(app: &mut App, summaries: &[RunSummary], mouse: MouseEvent) {
                         })
                         .map(|node| node.node_id.clone());
                     if let Some(node_id) = node_id {
-                        app.select_graph_node(&node_id, false);
-                        app.follow = false;
-                        app.focused_node = Some(node_id);
+                        if app.list_view {
+                            // Same as j/k: select without moving replay.
+                            app.select_list_node(Some(node_id));
+                        } else {
+                            app.select_graph_node(&node_id, false);
+                            app.follow = false;
+                            app.focused_node = Some(node_id);
+                        }
                     }
                 }
             }
@@ -2386,7 +2458,16 @@ fn draw(frame: &mut Frame, app: &mut App, summaries: &[RunSummary]) {
     } else {
         0
     };
-    let inspector_height = resolved_inspector_height(body.height, app.inspector_height);
+    let inspector_height = match app.inspector_height {
+        None if app.list_view && app.list_line_count > 0 => {
+            let share = if body.height < 30 { 2 } else { 3 };
+            let graph = (app.list_line_count as u16 + 2).min(body.height * share / 5);
+            body.height
+                .saturating_sub(graph)
+                .max(resolved_inspector_height(body.height, None))
+        }
+        requested => resolved_inspector_height(body.height, requested),
+    };
     let rects = app
         .pane_layout
         .compute_body_rects(body, runs_width, inspector_height);
@@ -2520,6 +2601,7 @@ fn draw(frame: &mut Frame, app: &mut App, summaries: &[RunSummary]) {
         .max(-1)
         .min(steps.len() as i64 - 1);
     let at_latest = replay.is_none() && temporal_replay.is_none();
+    let before_first_step = !at_latest && selected_index < 0;
     let through_event_seq = temporal_replay.map(|position| {
         let local = position - data.session_event_start as i64;
         temporal_through_seq(data.session_events, local)
@@ -2536,8 +2618,18 @@ fn draw(frame: &mut Frame, app: &mut App, summaries: &[RunSummary]) {
         state: data.state,
         display: data.display,
         snapshot: data.snapshot,
-        graph_steps: Some(data.graph_steps),
-        taken_transitions: Some(data.taken_transitions),
+        // Before the first step nothing has run; the loaded history may
+        // still be the latest one, so it must not leak into the picture.
+        graph_steps: Some(if before_first_step {
+            &[]
+        } else {
+            data.graph_steps
+        }),
+        taken_transitions: Some(if before_first_step {
+            &[]
+        } else {
+            data.taken_transitions
+        }),
     };
     let render_index = if at_latest {
         steps.len() as i64 - 1
@@ -2561,6 +2653,28 @@ fn draw(frame: &mut Frame, app: &mut App, summaries: &[RunSummary]) {
     };
     let rendered_at = now_ms();
     let list_view = app.list_view;
+    if list_view && (app.follow || app.focused_node.is_none()) {
+        if let Some(node_id) = followed_node_id {
+            if app.focused_node.as_deref() != Some(node_id) {
+                app.focused_node = Some(node_id.to_string());
+                app.inspected_attempt = None;
+            }
+        }
+    }
+    // List view: the inspector shows the selected node's chosen attempt, or
+    // its latest attempt at the replay position.
+    let inspected_node = app.focused_node.clone().filter(|_| list_view);
+    let inspected_step = match inspected_node.as_deref() {
+        Some(node_id) => {
+            let attempts = visible_attempts(&data, node_id, replay);
+            app.inspected_attempt
+                .as_deref()
+                .and_then(|id| attempts.iter().find(|step| step.attempt_id == id).copied())
+                .or(attempts.last().copied())
+        }
+        None => selected_step,
+    };
+    let run_finished = at_latest && data.display.status.is_terminal();
     let graph_projection_ready = selected_index < 0 || data.graph_cursor == selected_index as u64;
     let cache_key = GraphCacheKey {
         run_id: run_id.clone(),
@@ -2600,6 +2714,19 @@ fn draw(frame: &mut Frame, app: &mut App, summaries: &[RunSummary]) {
                         .filter(|step| step.node_id == row.node_id)
                         .count();
                     row.attempts = row.attempts.max(seen);
+                    let last = steps[..upto]
+                        .iter()
+                        .rev()
+                        .find(|step| step.node_id == row.node_id);
+                    if let Some(Value::Object(output)) = last.map(|step| &step.output) {
+                        row.verdicts = output
+                            .iter()
+                            .filter_map(|(key, value)| {
+                                value.as_bool().map(|flag| (key.clone(), flag))
+                            })
+                            .take(2)
+                            .collect();
+                    }
                 }
                 return Some(GraphContent::Rows(rows));
             }
@@ -2623,7 +2750,8 @@ fn draw(frame: &mut Frame, app: &mut App, summaries: &[RunSummary]) {
     let rendered_graph = cache.and_then(GraphContent::canvas);
     let list = cache
         .and_then(GraphContent::rows)
-        .map(|rows| graph_list::build(rows, inner_width, &palette));
+        .map(|rows| graph_list::build(rows, inner_width, run_finished, &palette));
+    app.list_line_count = list.as_ref().map_or(0, |list| list.lines.len());
     app.graph_nodes = match &list {
         Some(list) => list.bounds.clone(),
         None => rendered_graph
@@ -2633,8 +2761,9 @@ fn draw(frame: &mut Frame, app: &mut App, summaries: &[RunSummary]) {
     let offset = match &list {
         // One axis only: rows never move sideways and never pad past the ends.
         Some(list) => {
-            let followed = followed_node_id
-                .filter(|_| follow)
+            let followed = inspected_node
+                .as_deref()
+                .or(followed_node_id)
                 .and_then(|node_id| list.bounds.iter().find(|node| node.node_id == node_id));
             (
                 0,
@@ -2678,7 +2807,7 @@ fn draw(frame: &mut Frame, app: &mut App, summaries: &[RunSummary]) {
     };
     let capture = capture_integrity(&data);
     let mut graph_flags = Vec::new();
-    if follow {
+    if follow && !list_view {
         graph_flags.push("FOLLOW");
     }
     if data.display.status == RunStatus::Paused {
@@ -2716,7 +2845,10 @@ fn draw(frame: &mut Frame, app: &mut App, summaries: &[RunSummary]) {
         graph_position_label(at_latest, data.live),
         suffix
     );
-    let graph_block = Block::default()
+    let legend = graph_list::legend(&palette);
+    let show_legend =
+        list_view && graph_rect.width as usize >= graph_title.chars().count() + legend.width() + 4;
+    let mut graph_block = Block::default()
         .borders(Borders::ALL)
         .title(graph_title)
         .title_bottom(if focus == Focus::Graph && list_view {
@@ -2728,6 +2860,9 @@ fn draw(frame: &mut Frame, app: &mut App, summaries: &[RunSummary]) {
         })
         .style(Style::default().bg(palette.canvas_bg))
         .border_style(pane_border(&palette, focus == Focus::Graph));
+    if show_legend {
+        graph_block = graph_block.title_top(legend.right_aligned());
+    }
     frame.render_widget(
         Paragraph::new(lines)
             .style(Style::default().fg(palette.text).bg(palette.canvas_bg))
@@ -2794,7 +2929,7 @@ fn draw(frame: &mut Frame, app: &mut App, summaries: &[RunSummary]) {
             .saturating_sub(tabs_height)
             .saturating_sub(separator_height),
     );
-    app.inspector_tab_hits = render_inspector_tabs(frame, tabs_rect, tab, &palette);
+    app.inspector_tab_hits = render_inspector_tabs(frame, tabs_rect, tab, list_view, &palette);
     if separator_height > 0 {
         frame.render_widget(
             Paragraph::new("─".repeat(separator_rect.width as usize))
@@ -2803,7 +2938,38 @@ fn draw(frame: &mut Frame, app: &mut App, summaries: &[RunSummary]) {
         );
     }
 
+    let selected_step = if list_view {
+        inspected_step
+    } else {
+        selected_step
+    };
     let inspector_lines = match tab {
+        InspectorTab::Steps if list_view => match inspected_node.as_deref() {
+            Some(node_id) => {
+                let detail = node_panel_detail(node_detail(
+                    &data,
+                    node_id,
+                    replay,
+                    inspected_step.map(|step| step.attempt_id.as_str()),
+                ));
+                let mut lines = vec![Line::from(Span::styled(
+                    sanitize_text(node_id),
+                    Style::default()
+                        .fg(palette.text)
+                        .add_modifier(Modifier::BOLD),
+                ))];
+                lines.extend(node_modal::lines(
+                    &detail,
+                    content_rect.width as usize,
+                    &palette,
+                ));
+                lines
+            }
+            None => vec![Line::from(Span::styled(
+                "Select a node with j/k.",
+                Style::default().fg(palette.muted),
+            ))],
+        },
         InspectorTab::Steps => steps_lines(
             &data,
             visible_steps,
@@ -3234,18 +3400,125 @@ fn draw_runs(
 
 /// Everything the details popup shows for one node, limited to the steps
 /// visible at the replay position.
-fn node_detail(data: &RunData, node_id: &str, replay: Option<i64>) -> node_modal::NodeDetail {
-    use node_modal::{Level, Section};
+/// A value for people to read: text prints as text with real line breaks,
+/// objects as `key: value` lines, and nested values indented below their key.
+fn readable_text(value: &Value) -> String {
+    fn scalar(value: &Value) -> String {
+        match value {
+            Value::String(text) => text.clone(),
+            Value::Object(_) => "{}".to_string(),
+            Value::Array(_) => "[]".to_string(),
+            other => other.to_string(),
+        }
+    }
+    fn nested(value: &Value) -> bool {
+        match value {
+            Value::Object(map) => !map.is_empty(),
+            Value::Array(items) => !items.is_empty(),
+            Value::String(text) => text.contains('\n'),
+            _ => false,
+        }
+    }
+    fn write(value: &Value, indent: usize, out: &mut String) {
+        let pad = " ".repeat(indent);
+        match value {
+            Value::Object(map) if !map.is_empty() => {
+                for (key, item) in map {
+                    if nested(item) {
+                        out.push_str(&format!("{pad}{key}:\n"));
+                        write(item, indent + 2, out);
+                    } else {
+                        out.push_str(&format!("{pad}{key}: {}\n", scalar(item)));
+                    }
+                }
+            }
+            Value::Array(items) if !items.is_empty() => {
+                for item in items {
+                    if nested(item) {
+                        out.push_str(&format!("{pad}-\n"));
+                        write(item, indent + 2, out);
+                    } else {
+                        out.push_str(&format!("{pad}- {}\n", scalar(item)));
+                    }
+                }
+            }
+            other => {
+                for line in scalar(other).lines() {
+                    out.push_str(&format!("{pad}{line}\n"));
+                }
+            }
+        }
+    }
+    let mut out = String::new();
+    write(value, 0, &mut out);
+    out.trim_end().to_string()
+}
+
+/// The Node tab leads with what matters: status, the attempt, timing and
+/// routing, then the output. Timestamps and ids move below the output.
+fn node_panel_detail(mut detail: node_modal::NodeDetail) -> node_modal::NodeDetail {
+    const LEAD: [&str; 5] = ["attempt", "duration", "switch on", "command", "exit code"];
+    // The row already shows the type; the panel spends its lines on content.
+    detail.node_type.clear();
+    let (lead, rest): (Vec<_>, Vec<_>) = detail
+        .fields
+        .into_iter()
+        .partition(|(label, _)| LEAD.contains(&label.as_str()));
+    detail.fields = lead;
+    let label_width = rest.iter().map(|(label, _)| label.len()).max().unwrap_or(0);
+    let body = rest
+        .iter()
+        .map(|(label, value)| format!("{label:<label_width$}  {value}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    if !body.is_empty() {
+        let at = detail
+            .sections
+            .iter()
+            .position(|section| section.title == "definition")
+            .unwrap_or(detail.sections.len());
+        detail.sections.insert(
+            at,
+            node_modal::Section {
+                title: "more".to_string(),
+                body,
+            },
+        );
+    }
+    detail
+}
+
+/// The attempts of `node_id` that have happened at the replay position,
+/// oldest first.
+fn visible_attempts<'a>(
+    data: &RunData<'a>,
+    node_id: &str,
+    replay: Option<i64>,
+) -> Vec<&'a StepRecord> {
     let upper = replay.unwrap_or(data.step_total as i64 - 1) - data.step_start as i64;
-    let attempts: Vec<&StepRecord> = data
-        .state
+    data.state
         .steps
         .iter()
         .enumerate()
         .filter(|(index, step)| *index as i64 <= upper && step.node_id == node_id)
         .map(|(_, step)| step)
-        .collect();
-    let last = attempts.last().copied();
+        .collect()
+}
+
+/// Details of one node at the replay position: the attempt named by
+/// `attempt_id` when it has happened by then, else the latest one.
+fn node_detail(
+    data: &RunData,
+    node_id: &str,
+    replay: Option<i64>,
+    attempt_id: Option<&str>,
+) -> node_modal::NodeDetail {
+    use node_modal::{Level, Section};
+    let attempts = visible_attempts(data, node_id, replay);
+    let shown = attempt_id
+        .and_then(|id| attempts.iter().position(|step| step.attempt_id == id))
+        .or(attempts.len().checked_sub(1));
+    let last = shown.map(|index| attempts[index]);
     let active = replay.is_none() && data.display.active_node(data.state) == Some(node_id);
     let (status, level) = match last.map(|step| step.outcome) {
         _ if active => ("running", Level::Running),
@@ -3253,7 +3526,10 @@ fn node_detail(data: &RunData, node_id: &str, replay: Option<i64>) -> node_modal
         Some(NodeOutcome::Failed) => ("failed", Level::Error),
         Some(NodeOutcome::TimedOut) => ("timed out", Level::Warning),
         Some(NodeOutcome::Cancelled) => ("cancelled", Level::Warning),
-        None => ("not run yet", Level::Neutral),
+        None if replay.is_none() && data.display.status.is_terminal() => {
+            ("never ran", Level::Neutral)
+        }
+        None => ("not reached yet", Level::Neutral),
     };
     let node_type = data
         .snapshot
@@ -3263,8 +3539,8 @@ fn node_detail(data: &RunData, node_id: &str, replay: Option<i64>) -> node_modal
         .to_string();
     let mut fields: Vec<(String, String)> = Vec::new();
     let mut field = |label: &str, value: String| fields.push((label.to_string(), value));
-    if !attempts.is_empty() {
-        field("attempts", attempts.len().to_string());
+    if let Some(index) = shown {
+        field("attempt", format!("{} of {}", index + 1, attempts.len()));
     }
     if let Some(step) = last {
         field("duration", step_duration(step));
@@ -3291,7 +3567,10 @@ fn node_detail(data: &RunData, node_id: &str, replay: Option<i64>) -> node_modal
     let mut section = |title: &str, value: &Value| {
         let body = match resolved_detail_value(value, data.run_dir, &data.remote_artifacts) {
             Value::String(text) => text,
-            other => serde_json::to_string_pretty(&other).unwrap_or_else(|_| other.to_string()),
+            other if title == "definition" => {
+                serde_json::to_string_pretty(&other).unwrap_or_else(|_| other.to_string())
+            }
+            other => readable_text(&other),
         };
         sections.push(Section {
             title: title.to_string(),
@@ -4507,6 +4786,8 @@ fn draw_transport(
             } else {
                 bounded_index
             },
+            step: bounded_index,
+            step_total: data.step_total as usize,
             temporal,
             at_latest,
             live: data.live,
@@ -4676,10 +4957,10 @@ mod tests {
     #[test]
     fn inspector_tabs_are_visible_full_label_mouse_targets() {
         let area = Rect::new(10, 4, 80, 1);
-        let hits = inspector_tab_layout(area);
+        let hits = inspector_tab_layout(area, false);
         assert_eq!(hits.len(), InspectorTab::ALL.len());
         for hit in &hits {
-            let label = inspector_tab_label(hit.tab, area.width);
+            let label = inspector_tab_label(hit.tab, area.width, false);
             assert_eq!(hit.rect.width, label.chars().count() as u16);
             assert_eq!(
                 hits.iter()
@@ -4700,7 +4981,7 @@ mod tests {
 
     #[test]
     fn inspector_tabs_keep_all_icon_buttons_on_narrow_panes() {
-        let hits = inspector_tab_layout(Rect::new(0, 0, 20, 1));
+        let hits = inspector_tab_layout(Rect::new(0, 0, 20, 1), true);
         assert_eq!(hits.len(), InspectorTab::ALL.len());
         assert!(hits.iter().all(|hit| hit.rect.width == 3));
     }

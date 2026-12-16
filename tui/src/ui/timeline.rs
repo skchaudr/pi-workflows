@@ -39,6 +39,10 @@ pub struct TimelineView<'a> {
     pub steps: usize,
     /// `-1` means before the first step.
     pub position: i64,
+    /// Workflow step at the replay position (`-1` before the first) and the
+    /// run's step count; the label always names the step.
+    pub step: i64,
+    pub step_total: usize,
     pub temporal: bool,
     pub at_latest: bool,
     pub live: bool,
@@ -75,8 +79,8 @@ pub fn render(
     }
 
     let rows = Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).split(area);
-    let status_width = 24.min(area.width.saturating_sub(24));
-    let position_width = 18.min(area.width.saturating_sub(status_width));
+    let status_width = if view.at_latest { 24 } else { 34 }.min(area.width.saturating_sub(24));
+    let position_width = 32.min(area.width.saturating_sub(status_width));
     let top = Layout::horizontal([
         Constraint::Length(status_width),
         Constraint::Min(8),
@@ -95,7 +99,7 @@ pub fn render(
         ),
         (
             TimelineAction::Previous,
-            controls::button_label("←", "Prev"),
+            controls::button_label("◂", "Prev"),
             false,
         ),
         (
@@ -108,7 +112,7 @@ pub fn render(
         ),
         (
             TimelineAction::Next,
-            controls::button_label("→", "Next"),
+            controls::button_label("▸", "Next"),
             false,
         ),
     ];
@@ -162,7 +166,7 @@ pub fn render(
         )
     } else {
         Span::styled(
-            format!(" {}x  {}", view.speed, super::help::FOOTER_KEYS),
+            format!(" {}  {}x speed", super::help::FOOTER_KEYS, view.speed),
             Style::default().fg(palette.muted),
         )
     };
@@ -178,56 +182,66 @@ pub fn render(
 }
 
 fn render_compact(frame: &mut Frame, area: Rect, view: &TimelineView<'_>, palette: &Palette) {
-    let status = status_label(view.status, view.paused);
     let position = position_label(view);
     let diagnostic = view
         .diagnostic
         .map(|value| format!("  {value}"))
         .unwrap_or_default();
+    let mut spans = status_spans(view, palette);
+    spans.push(Span::raw("  "));
+    spans.push(Span::styled(
+        position,
+        Style::default()
+            .fg(position_color(view, palette))
+            .add_modifier(Modifier::BOLD),
+    ));
+    spans.push(Span::styled(
+        format!(
+            "  ?: help  q: quit  [ ]: step  {}x speed{diagnostic}",
+            view.speed
+        ),
+        Style::default().fg(palette.muted),
+    ));
     frame.render_widget(
-        Paragraph::new(Line::from(vec![
-            Span::styled(
-                format!(" {} {status} ", status_glyph(view.status)),
-                Style::default()
-                    .fg(status_color(view.status, palette))
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(
-                format!("{}  ", view.elapsed),
-                Style::default().fg(palette.subtext),
-            ),
-            Span::styled(
-                position,
-                Style::default()
-                    .fg(position_color(view, palette))
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(
-                format!(
-                    "  {}x  [/]: scrub  f: follow  ,: theme{diagnostic}",
-                    view.speed
-                ),
-                Style::default().fg(palette.muted),
-            ),
-        ]))
-        .style(Style::default().bg(palette.app_bg)),
+        Paragraph::new(Line::from(spans)).style(Style::default().bg(palette.app_bg)),
         area,
     );
 }
 
-fn render_status(frame: &mut Frame, area: Rect, view: &TimelineView<'_>, palette: &Palette) {
+/// Run status and elapsed time. During replay the label leads with the
+/// replay, so the final status does not read as the state at the cursor.
+fn status_spans(view: &TimelineView<'_>, palette: &Palette) -> Vec<Span<'static>> {
     let label = status_label(view.status, view.paused);
-    frame.render_widget(
-        Paragraph::new(Line::from(vec![
+    let elapsed = view.elapsed.to_string();
+    if view.at_latest {
+        return vec![
             Span::styled(
                 format!(" {} {label} ", status_glyph(view.status)),
                 Style::default()
                     .fg(status_color(view.status, palette))
                     .add_modifier(Modifier::BOLD),
             ),
-            Span::styled(view.elapsed, Style::default().fg(palette.subtext)),
-        ]))
-        .style(Style::default().bg(palette.app_bg)),
+            Span::styled(elapsed, Style::default().fg(palette.subtext)),
+        ];
+    }
+    vec![
+        Span::styled(
+            " ◆ replay ",
+            Style::default()
+                .fg(palette.replay_focus)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            format!("· run {label} {elapsed}"),
+            Style::default().fg(palette.subtext),
+        ),
+    ]
+}
+
+fn render_status(frame: &mut Frame, area: Rect, view: &TimelineView<'_>, palette: &Palette) {
+    frame.render_widget(
+        Paragraph::new(Line::from(status_spans(view, palette)))
+            .style(Style::default().bg(palette.app_bg)),
         area,
     );
 }
@@ -293,15 +307,25 @@ pub fn position_from_column(steps: usize, column: usize, width: usize) -> Option
 }
 
 fn position_label(view: &TimelineView<'_>) -> String {
-    let unit = if view.temporal { "event" } else { "step" };
     if view.at_latest && view.live {
-        "LIVE".to_string()
-    } else if view.at_latest {
-        format!("{unit} {0}/{0}", view.steps)
-    } else if view.position < 0 {
-        format!("before 0/{}", view.steps)
+        return "LIVE".to_string();
+    }
+    let total = view.step_total;
+    let step = if view.at_latest {
+        format!("step {total}/{total}")
+    } else if view.step < 0 {
+        format!("before step 1/{total}")
     } else {
-        format!("{unit} {}/{}", view.position + 1, view.steps)
+        format!("step {}/{total}", (view.step + 1).min(total as i64))
+    };
+    if view.temporal && !view.at_latest {
+        format!(
+            "{step} · event {}/{}",
+            (view.position + 1).max(0),
+            view.steps
+        )
+    } else {
+        step
     }
 }
 
@@ -390,6 +414,8 @@ mod tests {
                         elapsed: "1s",
                         steps: 8,
                         position: 7,
+                        step: 3,
+                        step_total: 4,
                         temporal: true,
                         at_latest: true,
                         live: true,
@@ -410,9 +436,9 @@ mod tests {
             .collect();
         for label in [
             "[⌂ Home]",
-            "[← Prev]",
+            "[◂ Prev]",
             "[▶ Play]",
-            "[→ Next]",
+            "[▸ Next]",
             "[● Live]",
             "[− Slow]",
             "[+ Fast]",
@@ -444,6 +470,8 @@ mod tests {
                         elapsed: "1s",
                         steps: 8,
                         position: 3,
+                        step: 1,
+                        step_total: 4,
                         temporal: true,
                         at_latest: false,
                         live: false,
@@ -468,5 +496,34 @@ mod tests {
             .hits
             .iter()
             .all(|hit| hit.action != TimelineAction::Live));
+    }
+
+    #[test]
+    fn position_label_always_names_the_step() {
+        let view = |step: i64, position: i64, temporal: bool, at_latest: bool, live: bool| {
+            position_label(&TimelineView {
+                status: RunStatus::Completed,
+                paused: false,
+                elapsed: "1s",
+                steps: 210,
+                position,
+                step,
+                step_total: 18,
+                temporal,
+                at_latest,
+                live,
+                playing: false,
+                speed: 1,
+                diagnostic: None,
+            })
+        };
+        assert_eq!(view(3, 40, true, false, false), "step 4/18 · event 41/210");
+        assert_eq!(view(3, 0, false, false, false), "step 4/18");
+        assert_eq!(
+            view(-1, -1, true, false, false),
+            "before step 1/18 · event 0/210"
+        );
+        assert_eq!(view(17, 209, true, true, false), "step 18/18");
+        assert_eq!(view(17, 209, true, true, true), "LIVE");
     }
 }

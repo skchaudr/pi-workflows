@@ -900,6 +900,11 @@ pub struct GraphRow {
     /// Elapsed or final duration; `—` when the node has not run.
     pub elapsed: String,
     pub detail: String,
+    /// For a switch node, the value it branches on (`$.pass`).
+    pub switch_on: Option<String>,
+    /// Top-level boolean fields of the shown attempt's output, such as
+    /// `accepted: false`: a step can finish fine and still say no.
+    pub verdicts: Vec<(String, bool)>,
     pub is_start: bool,
     pub is_end: bool,
     pub incoming: Vec<GraphRowEdge>,
@@ -977,6 +982,15 @@ pub fn graph_rows(
                 attempts: rendered.attempts,
                 elapsed: rendered.elapsed,
                 detail: rendered.detail,
+                switch_on: view.snapshot.and_then(|snapshot| {
+                    snapshot.edges.iter().find_map(|edge| match edge {
+                        EdgeDef::Switch { from, switch } if from == *node_id => {
+                            Some(switch.on.clone())
+                        }
+                        _ => None,
+                    })
+                }),
+                verdicts: Vec::new(),
                 is_start: rendered.is_start,
                 is_end: rendered.is_end,
                 incoming: layout
