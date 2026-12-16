@@ -3499,7 +3499,18 @@ fn node_panel_detail(mut detail: node_modal::NodeDetail) -> node_modal::NodeDeta
         .fields
         .into_iter()
         .partition(|(label, _)| LEAD.contains(&label.as_str()));
-    detail.fields = lead;
+    // A single attempt says nothing; several get the key that switches them.
+    detail.fields = lead
+        .into_iter()
+        .filter(|(label, value)| !(label == "attempt" && value == "1 of 1"))
+        .map(|(label, value)| {
+            if label == "attempt" {
+                (label, format!("{value}  (n/N: other attempts)"))
+            } else {
+                (label, value)
+            }
+        })
+        .collect();
     let label_width = rest.iter().map(|(label, _)| label.len()).max().unwrap_or(0);
     let body = rest
         .iter()
@@ -5384,5 +5395,25 @@ mod tests {
             TraceScope::SelectedAttempt,
         );
         assert_eq!(selected.len(), 2);
+    }
+
+    #[test]
+    fn panel_hides_a_lone_attempt_and_names_the_switch_key_for_several() {
+        let detail = |attempt: &str| crate::ui::node_modal::NodeDetail {
+            node_id: "n".to_string(),
+            node_type: "agent".to_string(),
+            status: "completed".to_string(),
+            level: crate::ui::node_modal::Level::Success,
+            fields: vec![("attempt".to_string(), attempt.to_string())],
+            sections: Vec::new(),
+        };
+        assert!(super::node_panel_detail(detail("1 of 1")).fields.is_empty());
+        assert_eq!(
+            super::node_panel_detail(detail("2 of 3")).fields,
+            vec![(
+                "attempt".to_string(),
+                "2 of 3  (n/N: other attempts)".to_string()
+            )]
+        );
     }
 }

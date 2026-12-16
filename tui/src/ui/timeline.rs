@@ -201,7 +201,7 @@ fn render_compact(frame: &mut Frame, area: Rect, view: &TimelineView<'_>, palett
     ));
     spans.push(Span::styled(
         format!(
-            "  ?: help  q: quit  [ ]: step  {}x speed{diagnostic}",
+            "  ?: help  q: quit  [ ]: rewind / forward  {}x speed{diagnostic}",
             view.speed
         ),
         Style::default().fg(palette.muted),

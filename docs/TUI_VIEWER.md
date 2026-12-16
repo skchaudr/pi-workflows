@@ -289,7 +289,7 @@ The server resolves expanded prompt and output fields from durable content. Loca
   filters runs instead unless the graph pane has focus. Selecting a node,
   by key or click, never moves the replay position: the first inspector tab,
   Node, shows the selected node's details at the replay position (status,
-  attempt, timing, routing, then the output and prompt as plain text, with
+  attempt when the node ran more than once, with the `n`/`N` hint, timing, routing, then the output and prompt as plain text, with
   timestamps, ids and the definition below them), and Trace
   and Conversation follow the same attempt. `n`/`N` choose which attempt the
   inspector shows. While follow is on, the selection tracks the replay

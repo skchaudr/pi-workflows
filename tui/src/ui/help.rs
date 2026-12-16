@@ -19,7 +19,8 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 use ratatui::Frame;
 
-pub const FOOTER_KEYS: &str = "?: help  q: quit  [ ]: step  f: follow  z: view  ,: theme";
+pub const FOOTER_KEYS: &str =
+    "?: help  q: quit  [ ]: rewind / forward  f: follow  z: view  ,: theme";
 pub const FOOTER_KEYS_EMPTY: &str = " ,: theme  Tab: focus  ?: help  q: quit";
 
 pub const GROUP_ORDER: &[&str] = &[
@@ -49,7 +50,7 @@ pub const BINDINGS: &[Binding] = &[
     Binding {
         group: "Replay",
         keys: "[ / ]",
-        action: "One workflow step back / forward",
+        action: "Rewind / forward one step (one node run)",
     },
     Binding {
         group: "Replay",
@@ -749,7 +750,7 @@ mod tests {
     fn footer_constants_match_exact_text() {
         assert_eq!(
             FOOTER_KEYS,
-            "?: help  q: quit  [ ]: step  f: follow  z: view  ,: theme"
+            "?: help  q: quit  [ ]: rewind / forward  f: follow  z: view  ,: theme"
         );
         assert_eq!(FOOTER_KEYS_EMPTY, " ,: theme  Tab: focus  ?: help  q: quit");
     }
