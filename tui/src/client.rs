@@ -1899,6 +1899,7 @@ mod tests {
             snapshot: view.snapshot.as_ref(),
             graph_steps: Some(&view.graph_steps),
             taken_transitions: Some(&view.taken_transitions),
+            attempt_counts: None,
         };
         let rendered =
             render_graph_lines(&graph, -1, 1_767_225_660_000, GraphNodeStyle::Line).join("\n");

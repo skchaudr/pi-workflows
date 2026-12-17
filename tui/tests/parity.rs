@@ -55,6 +55,7 @@ fn rust_renderer_matches_every_typescript_fixture() {
             snapshot: Some(&fixture.snapshot),
             graph_steps: None,
             taken_transitions: None,
+            attempt_counts: None,
         };
         for frame in fixture.frames {
             let style = match frame.node_style.as_str() {

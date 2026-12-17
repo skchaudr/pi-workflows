@@ -498,6 +498,9 @@ struct App {
     /// The attempt of `focused_node` the details show (`n`/`N`). `None`
     /// shows the step's latest attempt at the replay position.
     inspected_attempt: Option<String>,
+    /// A run just opened: once its steps load, a finished run selects its
+    /// first step so reading starts at the top.
+    open_at_first_step: bool,
     /// Attempt whose artifacts were last requested for the details column.
     artifacts_requested: Option<String>,
     /// Artifact paths the last frame wants loaded, sent after the frame.
@@ -689,6 +692,7 @@ fn create_app(
         graph_nodes: Vec::new(),
         focused_node: None,
         inspected_attempt: None,
+        open_at_first_step: true,
         artifacts_requested: None,
         pending_artifacts: None,
         graph_cache: None,
@@ -1432,6 +1436,7 @@ impl App {
         self.screen = Screen::Run;
         self.run_view = RunView::Split;
         self.focus = Focus::Steps;
+        self.open_at_first_step = true;
     }
 
     /// Esc on the run screen: leave a full-screen view first, then the run.
@@ -2441,6 +2446,17 @@ fn draw_run_screen(
         None
     };
 
+    // Attempts per node from every loaded step up to the cursor, so the
+    // steps list and the graph count loops the same way.
+    let attempt_counts: HashMap<String, usize> = if before_first_step {
+        HashMap::new()
+    } else {
+        let mut counts = HashMap::new();
+        for step in visible_steps {
+            *counts.entry(step.node_id.clone()).or_insert(0) += 1;
+        }
+        counts
+    };
     let view = GraphView {
         state: data.state,
         display: data.display,
@@ -2457,6 +2473,7 @@ fn draw_run_screen(
         } else {
             data.taken_transitions
         }),
+        attempt_counts: Some(&attempt_counts),
     };
     let render_index = if at_latest {
         steps.len() as i64 - 1
@@ -2479,6 +2496,14 @@ fn draw_run_screen(
         temporal_node_id.or_else(|| selected_step.map(|step| step.node_id.as_str()))
     };
     let rendered_at = now_ms();
+    if app.open_at_first_step && !steps.is_empty() {
+        app.open_at_first_step = false;
+        if at_latest && data.display.status.is_terminal() && data.step_start == 0 {
+            app.focused_node = Some(steps[0].node_id.clone());
+            app.inspected_attempt = None;
+            app.follow = false;
+        }
+    }
     if app.follow || app.focused_node.is_none() {
         if let Some(node_id) = followed_node_id {
             if app.focused_node.as_deref() != Some(node_id) {
@@ -2540,15 +2565,9 @@ fn draw_run_screen(
                     }
                 };
                 let mut rows = graph_rows(&view, layout, render_index, at_latest, rendered_at)?;
-                // Server graph history keeps one record per node; count real
-                // attempts from the loaded step window up to the cursor.
+                // Verdicts come from the shown attempt's boolean outputs.
                 let upto = (render_index + 1).clamp(0, steps.len() as i64) as usize;
                 for row in &mut rows {
-                    let seen = steps[..upto]
-                        .iter()
-                        .filter(|step| step.node_id == row.node_id)
-                        .count();
-                    row.attempts = row.attempts.max(seen);
                     let last = steps[..upto]
                         .iter()
                         .rev()
@@ -2783,7 +2802,7 @@ fn draw_run_screen(
             (
                 format!(" Steps {position} "),
                 if focus == Focus::Steps {
-                    " j/k step · / find · n/N attempt · r replay here · h/l edge · Enter widen · z graph "
+                    " j/k step · / find · n/N attempt · r replay · Enter widen · z graph "
                 } else {
                     " Tab: steps "
                 },
@@ -2941,6 +2960,27 @@ fn draw_run_screen(
             Paragraph::new(shown).style(Style::default().fg(palette.text).bg(palette.panel_bg)),
             content_rect,
         );
+        // Say when the content goes on below the pane, and how to see it.
+        let below = max_scroll.saturating_sub(scroll);
+        if below > 0 && inspector_rect.height >= 2 {
+            let how = if run_view == RunView::Details || details_focused {
+                "j/k scroll"
+            } else {
+                "Enter: widen"
+            };
+            let label = format!(" ↓ {below} more · {how} ");
+            let label_width = unicode_width::UnicodeWidthStr::width(label.as_str()) as u16;
+            if label_width + 2 <= inspector_rect.width {
+                frame.buffer_mut().set_string(
+                    inspector_rect.right() - label_width - 1,
+                    inspector_rect.bottom() - 1,
+                    &label,
+                    Style::default()
+                        .fg(palette.accent)
+                        .add_modifier(Modifier::BOLD),
+                );
+            }
+        }
     }
 
     let capture_diagnostic = matches!(capture.status, "failed" | "invalid").then(|| {
@@ -3191,7 +3231,14 @@ fn node_panel_detail(mut detail: step_details::StepDetail) -> step_details::Step
         .filter(|(label, value)| !(label == "attempt" && value == "1 of 1"))
         .map(|(label, value)| {
             if label == "attempt" {
-                (label, format!("{value}  (n/N: other attempts)"))
+                // Name the run plainly: with two attempts n and N land on the
+                // same one, so the label says which it is.
+                let which = match value.split_once(" of ") {
+                    Some(("1", _)) => " (first)",
+                    Some((shown, total)) if shown == total => " (latest)",
+                    _ => "",
+                };
+                (label, format!("{value}{which}  n/N: other attempts"))
             } else {
                 (label, value)
             }
@@ -4812,10 +4859,18 @@ mod tests {
         };
         assert!(super::node_panel_detail(detail("1 of 1")).fields.is_empty());
         assert_eq!(
+            super::node_panel_detail(detail("1 of 2")).fields[0].1,
+            "1 of 2 (first)  n/N: other attempts"
+        );
+        assert_eq!(
+            super::node_panel_detail(detail("2 of 2")).fields[0].1,
+            "2 of 2 (latest)  n/N: other attempts"
+        );
+        assert_eq!(
             super::node_panel_detail(detail("2 of 3")).fields,
             vec![(
                 "attempt".to_string(),
-                "2 of 3  (n/N: other attempts)".to_string()
+                "2 of 3  n/N: other attempts".to_string()
             )]
         );
     }

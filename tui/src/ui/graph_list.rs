@@ -632,6 +632,7 @@ mod tests {
                 snapshot: Some(&snapshot),
                 graph_steps: None,
                 taken_transitions: None,
+                attempt_counts: None,
             };
             let layout = layout_graph(&snapshot);
             let mut expected_order: Option<Vec<String>> = None;

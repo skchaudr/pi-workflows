@@ -21,6 +21,10 @@ pub struct GraphView<'a> {
     pub snapshot: Option<&'a DefinitionSnapshot>,
     pub graph_steps: Option<&'a [StepRecord]>,
     pub taken_transitions: Option<&'a [String]>,
+    /// Attempts per node counted from every loaded step up to the cursor.
+    /// Server graph history keeps one record per node, so it undercounts
+    /// loops and retries; the larger count wins.
+    pub attempt_counts: Option<&'a std::collections::HashMap<String, usize>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -455,7 +459,12 @@ fn render_cell_text(
     let attempts = visible_steps
         .iter()
         .filter(|step| step.node_id == *node_id)
-        .count();
+        .count()
+        .max(
+            view.attempt_counts
+                .and_then(|counts| counts.get(node_id.as_str()).copied())
+                .unwrap_or(0),
+        );
     let labels = node_branch_labels(view, node_id);
     let outgoing = view.snapshot.map_or(0, |snapshot| {
         snapshot
