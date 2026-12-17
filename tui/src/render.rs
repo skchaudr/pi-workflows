@@ -180,7 +180,12 @@ fn paired_text(left: &str, right: &str, width: usize) -> (String, String, i64) {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GraphNodeStyle {
+    /// One text row per node.
     Line,
+    /// A three-row bordered box: status, name, and repeats. Small enough for
+    /// a whole workflow to share the screen with its steps.
+    Small,
+    /// The full card: type, status, attempts, timing, and branches.
     Box,
 }
 
@@ -190,6 +195,13 @@ const CARD_CORE_HEIGHT: i64 = 7;
 const CARD_MAX_BRANCH_ROWS: usize = 3;
 const CARD_WIDEST_STATUS_BADGE: &str = "◆ replay focus";
 const CARD_PAIRED_ROW_GAP: usize = 1;
+/// Marks a stage that a finished run never reached.
+pub const NEVER_RAN_GLYPH: char = '⊘';
+const SMALL_BOX_HEIGHT: i64 = 3;
+/// Borders, the status glyph, and a repeat count such as `12×`. Always
+/// reserved, so a box keeps its size while the run or the replay moves.
+const SMALL_BOX_EXTRA_WIDTH: i64 = 10;
+const SMALL_BOX_MAX_LABEL: i64 = 24;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct CardShape {
@@ -199,8 +211,17 @@ struct CardShape {
 
 fn cell_height(node_style: GraphNodeStyle, cell: &RenderedCell) -> i64 {
     match node_style {
-        GraphNodeStyle::Box => cell.height,
+        GraphNodeStyle::Box | GraphNodeStyle::Small => cell.height,
         GraphNodeStyle::Line => 1,
+    }
+}
+
+/// Rows between the last line row and the target's top row. The arrowhead of
+/// a small box sits on its top border, so it needs no row of its own.
+fn arrow_rows(node_style: GraphNodeStyle) -> i64 {
+    match node_style {
+        GraphNodeStyle::Box | GraphNodeStyle::Line => 1,
+        GraphNodeStyle::Small => 0,
     }
 }
 
@@ -412,6 +433,8 @@ struct RenderedCell {
     branch_lines: Vec<String>,
     is_start: bool,
     is_end: bool,
+    /// The run finished without this node.
+    never_ran: bool,
     width: i64,
     height: i64,
 }
@@ -439,6 +462,7 @@ fn render_cell_text(
             branch_lines: Vec::new(),
             is_start: false,
             is_end: false,
+            never_ran: false,
             width: 1,
             height: 1,
         };
@@ -538,10 +562,16 @@ fn render_cell_text(
     };
     let display_node_id = bounded_node_label(node_id, node, shape.width - 4);
     let text = format!("{display_node_id} [{node_type}] {timing}");
+    let small_label = bounded_node_label(node_id, node, SMALL_BOX_MAX_LABEL);
+    let small_width = display_width(&small_label) + SMALL_BOX_EXTRA_WIDTH;
     RenderedCell {
         cell: cell.clone(),
         text: text.clone(),
-        node_id: display_node_id,
+        node_id: if node_style == GraphNodeStyle::Small {
+            small_label
+        } else {
+            display_node_id
+        },
         node_type: node_type.to_string(),
         type_badge: if node.is_some() {
             node_type_badge(node_type, action_execution)
@@ -555,12 +585,17 @@ fn render_cell_text(
         branch_lines,
         is_start,
         is_end,
+        never_ran: at_latest_step
+            && status == NodeStatus::Queued
+            && view.display.status.is_terminal(),
         width: match node_style {
             GraphNodeStyle::Box => shape.width,
+            GraphNodeStyle::Small => small_width,
             GraphNodeStyle::Line => display_width(&text) + 2,
         },
         height: match node_style {
             GraphNodeStyle::Box => shape.height,
+            GraphNodeStyle::Small => SMALL_BOX_HEIGHT,
             GraphNodeStyle::Line => 1,
         },
     }
@@ -587,6 +622,8 @@ struct GeomSegment {
     to_x: i64,
     track: i64,
     target_is_node: bool,
+    /// Column of the label on the track row, when it fits beside the line.
+    label_x: Option<i64>,
 }
 
 struct StripGeometry {
@@ -702,7 +739,7 @@ pub fn render_graph_with_layout(
         })
         .collect();
     let graph_width = rank_widths.iter().copied().max().unwrap_or(0).max(0) + GRAPH_SIDE_MARGIN * 2;
-    let geometry: Vec<RankGeometry> = rendered
+    let mut geometry: Vec<RankGeometry> = rendered
         .into_iter()
         .enumerate()
         .map(|(rank_index, cells)| {
@@ -722,17 +759,33 @@ pub fn render_graph_with_layout(
         })
         .collect();
 
+    if node_style == GraphNodeStyle::Small {
+        straighten_long_edges(&mut geometry);
+    }
+    let lanes = BackEdgeLanes::new(layout);
     // Horizontal edge geometry (exit/entry columns, pixel-space track rows)
     // is fully decided before vertical placement, so row budgeting is exact.
     let strips: Vec<StripGeometry> = (0..geometry.len())
-        .map(|rank_index| compute_strip_geometry(layout, rank_index, &geometry))
+        .map(|rank_index| {
+            compute_strip_geometry(
+                layout,
+                rank_index,
+                &geometry,
+                &lanes,
+                graph_width,
+                node_style,
+            )
+        })
         .collect();
 
-    let lanes = BackEdgeLanes::new(layout);
     let mut placed: Vec<PlacedRank> = Vec::new();
-    // Entry lanes above the first rank need an arrow row of their own.
+    // Entry lanes above the first rank need their arrow row too.
     let top_lanes = lanes.above(0).len() as i64;
-    let mut y = if top_lanes > 0 { top_lanes + 1 } else { 0 };
+    let mut y = if top_lanes > 0 {
+        top_lanes + arrow_rows(node_style)
+    } else {
+        0
+    };
     let rank_count = geometry.len();
     for (rank_index, rank) in geometry.into_iter().enumerate() {
         let height = rank
@@ -747,10 +800,16 @@ pub fn render_graph_with_layout(
             y,
             height,
         });
+        let lane_rows = (lanes.below(rank_index).len() + lanes.above(rank_index + 1).len()) as i64;
         y += height
-            + lanes.below(rank_index).len() as i64
-            + gap_rows(&strips[rank_index], rank_index, rank_count)
-            + lanes.above(rank_index + 1).len() as i64;
+            + lane_rows
+            + gap_rows(
+                &strips[rank_index],
+                rank_index,
+                rank_count,
+                lane_rows,
+                node_style,
+            );
     }
 
     let node_bounds = placed
@@ -791,6 +850,7 @@ pub fn render_graph_with_layout(
         layout,
         &transitions,
         graph_width,
+        node_style,
         &lanes,
     );
     // Labels go on last, once every line is on the canvas: placement can then
@@ -916,7 +976,6 @@ pub struct GraphRow {
     pub verdicts: Vec<(String, bool)>,
     pub is_start: bool,
     pub is_end: bool,
-    pub incoming: Vec<GraphRowEdge>,
     pub outgoing: Vec<GraphRowEdge>,
 }
 
@@ -1002,12 +1061,6 @@ pub fn graph_rows(
                 verdicts: Vec::new(),
                 is_start: rendered.is_start,
                 is_end: rendered.is_end,
-                incoming: layout
-                    .edges
-                    .iter()
-                    .filter(|edge| &edge.to == *node_id)
-                    .map(|edge| edge_view(edge, &edge.from))
-                    .collect(),
                 outgoing: layout
                     .edges
                     .iter()
@@ -1045,9 +1098,24 @@ fn derive_pair_in_flight(
 }
 
 /// Rows between rank r's cell rows and rank r+1's cell rows.
-fn gap_rows(strip: &StripGeometry, rank: usize, rank_count: usize) -> i64 {
+fn gap_rows(
+    strip: &StripGeometry,
+    rank: usize,
+    rank_count: usize,
+    lane_rows: i64,
+    node_style: GraphNodeStyle,
+) -> i64 {
     if strip.segments.is_empty() {
         return if rank < rank_count - 1 { 1 } else { 0 };
+    }
+    let label_row = if strip.has_labels { 1 } else { 0 };
+    if node_style == GraphNodeStyle::Small {
+        // No arrow row, and a lane row already shows a straight line.
+        return match strip.straight {
+            true if lane_rows > 0 => 0,
+            true => 1,
+            false => strip.track_count + label_row,
+        };
     }
     // Straight unlabeled strips need no track rows: one line row, one arrow row.
     if strip.straight {
@@ -1055,7 +1123,7 @@ fn gap_rows(strip: &StripGeometry, rank: usize, rank_count: usize) -> i64 {
     }
     // Labelled strips reserve one extra row below the tracks so labels that
     // do not fit on their horizontal run always have a collision-free home.
-    2 + strip.track_count + if strip.has_labels { 1 } else { 0 }
+    2 + strip.track_count + label_row
 }
 
 /// Resolve a strip (all segments between rank r and rank r+1) to final pixel
@@ -1064,6 +1132,9 @@ fn compute_strip_geometry(
     layout: &GraphLayout,
     rank: usize,
     geometry: &[RankGeometry],
+    lanes: &BackEdgeLanes,
+    graph_width: i64,
+    node_style: GraphNodeStyle,
 ) -> StripGeometry {
     let strip: Vec<&GraphSegment> = layout
         .segments
@@ -1096,6 +1167,21 @@ fn compute_strip_geometry(
         to_x: i64,
         target_is_node: bool,
     }
+    // Small boxes also straighten a short jog when the target has no other
+    // entry to keep apart from it, which saves a track row.
+    let only_entry = |segment: &GraphSegment| {
+        node_style == GraphNodeStyle::Small
+            && strip
+                .iter()
+                .filter(|other| other.to_cell == segment.to_cell)
+                .count()
+                == 1
+            && matches!(
+                &bottom.cells[segment.to_cell].cell,
+                GraphCell::Node { node_id }
+                    if !lanes.above(rank + 1).iter().any(|edge| edge.to == *node_id)
+            )
+    };
     let mut resolved: Vec<Resolved> = strip
         .iter()
         .map(|segment| {
@@ -1108,7 +1194,8 @@ fn compute_strip_geometry(
             // target, whose rendered cell is wide enough to absorb the
             // offset. Virtual cells are exactly one column wide, so they
             // must never be snapped.
-            if target_is_node && (to_x - from_x).abs() <= 1 {
+            let jog = (to_x - from_x).abs();
+            if target_is_node && (jog <= 1 || (jog <= 3 && only_entry(segment))) {
                 to_x = from_x;
             }
             Resolved {
@@ -1156,16 +1243,102 @@ fn compute_strip_geometry(
             to_x: segment.to_x,
             track,
             target_is_node: segment.target_is_node,
+            label_x: None,
         });
+    }
+    let has_labels = segments.iter().any(|segment| segment.label.is_some());
+    let beside = if node_style == GraphNodeStyle::Small && has_labels {
+        labels_beside_lines(&segments, graph_width)
+    } else {
+        None
+    };
+    let label_row = has_labels && beside.is_none();
+    for (segment, x) in segments.iter_mut().zip(beside.unwrap_or_default()) {
+        segment.label_x = x;
     }
     StripGeometry {
         track_count: (track_ranges.len() as i64).max(1),
-        has_labels: segments.iter().any(|segment| segment.label.is_some()),
+        has_labels: label_row,
         straight: segments
             .iter()
             .all(|segment| segment.from_x == segment.to_x && segment.label.is_none()),
         segments,
     }
+}
+
+/// Keep an edge that passes several ranks in one column when its next cell is
+/// only a few columns away and the neighbours leave room.
+fn straighten_long_edges(geometry: &mut [RankGeometry]) {
+    const REACH: i64 = 3;
+    for rank in 1..geometry.len() {
+        let (above, below) = geometry.split_at_mut(rank);
+        let (above, below) = (&above[rank - 1], &mut below[0]);
+        for index in 0..below.cells.len() {
+            let GraphCell::Virtual { edge_id } = &below.cells[index].cell else {
+                continue;
+            };
+            let previous = above.cells.iter().position(
+                |cell| matches!(&cell.cell, GraphCell::Virtual { edge_id: id } if id == edge_id),
+            );
+            let Some(x) = previous.map(|previous| above.centers[previous]) else {
+                continue;
+            };
+            let clear = below.cells.iter().enumerate().all(|(other, cell)| {
+                let start = below.centers[other] - cell.width / 2;
+                other == index || x + 1 < start || x - 1 > start + cell.width - 1
+            });
+            if clear && (x - below.centers[index]).abs() <= REACH {
+                below.centers[index] = x;
+            }
+        }
+    }
+}
+
+/// Columns for every branch label of a strip on its own track row, right
+/// beside its line: `demo │ └────┐ planner`. `None` when one of them would
+/// touch another line or label; the strip then keeps a separate label row.
+fn labels_beside_lines(segments: &[GeomSegment], graph_width: i64) -> Option<Vec<Option<i64>>> {
+    let mut placed: Vec<(i64, i64, i64)> = Vec::new();
+    let mut columns = Vec::with_capacity(segments.len());
+    for (index, segment) in segments.iter().enumerate() {
+        let Some(label) = &segment.label else {
+            columns.push(None);
+            continue;
+        };
+        let width = display_width(label);
+        let left = segment.to_x - width - 1;
+        let right = segment.to_x + 2;
+        let choices = match segment.to_x.cmp(&segment.from_x) {
+            std::cmp::Ordering::Less => vec![left],
+            std::cmp::Ordering::Greater => vec![right],
+            std::cmp::Ordering::Equal => vec![right, left],
+        };
+        let x = choices.into_iter().find(|&x| {
+            // One blank cell on both sides.
+            let (start, end) = (x - 1, x + width);
+            let hits = |from: i64, to: i64| start <= to && end >= from;
+            let clear_of_lines = segments.iter().enumerate().all(|(other, line)| {
+                let (from, to) = (line.from_x.min(line.to_x), line.from_x.max(line.to_x));
+                if other == index {
+                    return true;
+                }
+                // Another line crosses this row as its own track, above its
+                // track at the exit column, or below it at the entry column.
+                match line.track.cmp(&segment.track) {
+                    std::cmp::Ordering::Equal => !hits(from, to),
+                    std::cmp::Ordering::Greater => !hits(line.from_x, line.from_x),
+                    std::cmp::Ordering::Less => !hits(line.to_x, line.to_x),
+                }
+            });
+            let clear_of_labels = placed
+                .iter()
+                .all(|&(track, from, to)| track != segment.track || !hits(from, to));
+            start >= 0 && end < graph_width && clear_of_lines && clear_of_labels
+        })?;
+        placed.push((segment.track, x, x + width - 1));
+        columns.push(Some(x));
+    }
+    Some(columns)
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -1298,6 +1471,8 @@ fn draw_nodes(
                     let start_x = center - rendered.width / 2;
                     if node_style == GraphNodeStyle::Box {
                         draw_node_box(canvas, start_x, rank.y, rendered, status);
+                    } else if node_style == GraphNodeStyle::Small {
+                        draw_small_box(canvas, start_x, rank.y, rendered, status);
                     } else {
                         if rendered.is_start {
                             canvas.put(start_x - 2, rank.y, '▶', status.border_style());
@@ -1325,6 +1500,66 @@ fn draw_nodes(
                 }
             }
         }
+    }
+}
+
+/// A three-row box: status glyph, name, and how often the node ran when
+/// that is more than once.
+fn draw_small_box(
+    canvas: &mut CharCanvas,
+    start_x: i64,
+    y: i64,
+    rendered: &RenderedCell,
+    status: NodeStatus,
+) {
+    let chars = if status.is_focused() {
+        &BOX_HEAVY
+    } else {
+        &BOX_LIGHT
+    };
+    let border_style = status.border_style();
+    let content_style = if status == NodeStatus::Queued {
+        CanvasStyle::Dim
+    } else {
+        CanvasStyle::Plain
+    };
+    let right_x = start_x + rendered.width - 1;
+    let horizontal: String = std::iter::repeat_n(chars.h, (rendered.width - 2) as usize).collect();
+    canvas.text(
+        start_x,
+        y,
+        &format!("{}{horizontal}{}", chars.tl, chars.tr),
+        border_style,
+    );
+    canvas.put(start_x, y + 1, chars.v, border_style);
+    let glyph = if rendered.never_ran {
+        NEVER_RAN_GLYPH
+    } else {
+        status.glyph()
+    };
+    canvas.put(start_x + 2, y + 1, glyph, border_style);
+    canvas.text(start_x + 4, y + 1, &rendered.node_id, content_style);
+    if rendered.attempts > 1 {
+        let repeats = format!("{}×", rendered.attempts.min(999));
+        canvas.text(
+            right_x - 1 - display_width(&repeats),
+            y + 1,
+            &repeats,
+            CanvasStyle::Dim,
+        );
+    }
+    canvas.put(right_x, y + 1, chars.v, border_style);
+    canvas.text(
+        start_x,
+        y + 2,
+        &format!("{}{horizontal}{}", chars.bl, chars.br),
+        border_style,
+    );
+    if rendered.is_start {
+        canvas.put(start_x - 2, y + 1, '▶', border_style);
+    }
+    if rendered.is_end {
+        canvas.put(right_x + 2, y + 1, '■', border_style);
     }
 }
 
@@ -1476,6 +1711,8 @@ struct PendingLabel {
     track_y: i64,
     label_row: i64,
     graph_width: i64,
+    /// Column of the label on the track row, when it fits beside the line.
+    label_x: Option<i64>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1501,7 +1738,8 @@ fn draw_segments(
         // Forward lines start right below the source cell, cross any
         // back-edge lane rows (as ┼ crossings), run their strip tracks, then
         // cross the entry lanes to the arrow row directly above the target.
-        let arrow_y = bottom.y - 1;
+        // (on its top border for small boxes).
+        let arrow_y = bottom.y - arrow_rows(node_style);
         let strip_bottom = arrow_y - 1 - lanes.above(rank + 1).len() as i64;
         for segment in &strip.segments {
             let source_height = top
@@ -1528,8 +1766,15 @@ fn draw_segments(
             );
             let (from_x, to_x) = (segment.from_x, segment.to_x);
             let track_y = strip_top + segment.track;
+            // The arrowhead replaces the last cell of the line; on a border
+            // the line must stop above it.
+            let line_end = if segment.target_is_node {
+                bottom.y - 1
+            } else {
+                arrow_y
+            };
             if from_x == to_x {
-                canvas.vline(from_x, stub_top, arrow_y, style);
+                canvas.vline(from_x, stub_top, line_end, style);
             } else {
                 if track_y > stub_top {
                     canvas.vline(from_x, stub_top, track_y - 1, style);
@@ -1542,8 +1787,8 @@ fn draw_segments(
                 );
                 canvas.hline(track_y, from_x.min(to_x) + 1, from_x.max(to_x) - 1, style);
                 canvas.put(to_x, track_y, if to_x > from_x { '┐' } else { '┌' }, style);
-                if arrow_y > track_y {
-                    canvas.vline(to_x, track_y + 1, arrow_y, style);
+                if line_end > track_y {
+                    canvas.vline(to_x, track_y + 1, line_end, style);
                 }
             }
             if segment.target_is_node {
@@ -1558,6 +1803,7 @@ fn draw_segments(
                     track_y,
                     label_row: (strip_top + strip.track_count).min(strip_bottom),
                     graph_width,
+                    label_x: segment.label_x,
                 });
             }
         }
@@ -1569,6 +1815,11 @@ fn draw_segments(
 /// the strip's reserved label row beside the descending line (side facing
 /// the graph center first), then beside the source corner.
 fn draw_segment_label(canvas: &mut CharCanvas, label: &PendingLabel) {
+    if let Some(x) = label.label_x {
+        if canvas.text_if_empty(x, label.track_y, &label.text, label.style) {
+            return;
+        }
+    }
     let padded = format!(" {} ", label.text);
     let padded_len = display_width(&padded);
     let text_len = display_width(&label.text);
@@ -1607,6 +1858,7 @@ fn draw_back_edges(
     layout: &GraphLayout,
     transitions: &HashSet<String>,
     graph_width: i64,
+    node_style: GraphNodeStyle,
     lanes: &BackEdgeLanes,
 ) {
     let mut gutter_x = graph_width + GUTTER_GAP;
@@ -1634,7 +1886,7 @@ fn draw_back_edges(
         };
         let exit_lane_y = from.y + from.height + exit.lane;
         let above_count = above.len() as i64;
-        let arrow_y = to.y - 1;
+        let arrow_y = to.y - arrow_rows(node_style);
         let entry_lane_y = arrow_y - above_count + entry.lane;
 
         // Continue below the tallest card before turning. A short card must

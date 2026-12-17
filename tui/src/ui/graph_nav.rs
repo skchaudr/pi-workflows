@@ -72,32 +72,6 @@ pub fn focus_anchor<'a>(
         })
 }
 
-pub fn cycle(nodes: &[NodeBounds], current: Option<&str>, forward: bool) -> Option<String> {
-    if nodes.is_empty() {
-        return None;
-    }
-
-    let mut sorted: Vec<&NodeBounds> = nodes.iter().collect();
-    sorted.sort_by(|a, b| reading_key(a).cmp(&reading_key(b)));
-
-    if let Some(curr_id) = current {
-        if let Some(idx) = sorted.iter().position(|n| n.node_id == curr_id) {
-            let next_idx = if forward {
-                (idx + 1) % sorted.len()
-            } else {
-                (idx + sorted.len() - 1) % sorted.len()
-            };
-            return Some(sorted[next_idx].node_id.clone());
-        }
-    }
-
-    if forward {
-        Some(sorted[0].node_id.clone())
-    } else {
-        Some(sorted[sorted.len() - 1].node_id.clone())
-    }
-}
-
 pub fn directional_target<'a>(
     nodes: &'a [NodeBounds],
     current: Option<&str>,
@@ -271,39 +245,8 @@ mod tests {
     }
 
     #[test]
-    fn cycle_forward_and_backward_with_wrap() {
-        let nodes = vec![
-            node("c", 20, 10, 5, 2),
-            node("a", 0, 0, 5, 2),
-            node("b", 10, 0, 5, 2),
-            node("d", 0, 10, 5, 2),
-        ];
-        // Reading order: a (0,0), b (10,0), d (0,10), c (20,10)
-        assert_eq!(cycle(&nodes, Some("a"), true), Some("b".to_string()));
-        assert_eq!(cycle(&nodes, Some("b"), true), Some("d".to_string()));
-        assert_eq!(cycle(&nodes, Some("d"), true), Some("c".to_string()));
-        assert_eq!(cycle(&nodes, Some("c"), true), Some("a".to_string()));
-
-        assert_eq!(cycle(&nodes, Some("a"), false), Some("c".to_string()));
-        assert_eq!(cycle(&nodes, Some("c"), false), Some("d".to_string()));
-        assert_eq!(cycle(&nodes, Some("d"), false), Some("b".to_string()));
-        assert_eq!(cycle(&nodes, Some("b"), false), Some("a".to_string()));
-    }
-
-    #[test]
-    fn cycle_with_unknown_or_no_current() {
-        let g = grid_3x3();
-        assert_eq!(cycle(&g, None, true), Some("tl".to_string()));
-        assert_eq!(cycle(&g, Some("missing"), true), Some("tl".to_string()));
-        assert_eq!(cycle(&g, None, false), Some("br".to_string()));
-        assert_eq!(cycle(&g, Some("missing"), false), Some("br".to_string()));
-    }
-
-    #[test]
     fn empty_slice() {
         let empty: Vec<NodeBounds> = vec![];
-        assert_eq!(cycle(&empty, None, true), None);
-        assert_eq!(cycle(&empty, Some("a"), false), None);
         assert!(focus_anchor(&empty, None, (0, 0), (80, 24)).is_none());
     }
 

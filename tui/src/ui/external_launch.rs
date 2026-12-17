@@ -1,7 +1,10 @@
 use std::io::{self, ErrorKind};
 use std::process::{Command, ExitStatus, Stdio};
 
-use crossterm::event::{DisableMouseCapture, EnableMouseCapture};
+use crossterm::event::{
+    DisableMouseCapture, EnableMouseCapture, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags,
+    PushKeyboardEnhancementFlags,
+};
 use crossterm::execute;
 use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
@@ -65,6 +68,19 @@ pub fn program_name(action: &ExternalAction, visual: Option<&str>, editor: Optio
     }
 }
 
+/// Ask the terminal to send Ctrl+1/2/3 as themselves. Without this, Ctrl+3
+/// arrives as Esc. Terminals that do not know the request ignore it.
+pub fn enable_distinct_keys() {
+    let _ = execute!(
+        io::stdout(),
+        PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+    );
+}
+
+pub fn disable_distinct_keys() {
+    let _ = execute!(io::stdout(), PopKeyboardEnhancementFlags);
+}
+
 /// Suspends the TUI terminal state, runs `command` with inherited stdio, and
 /// restores the terminal state afterwards.
 ///
@@ -77,9 +93,11 @@ pub fn run_external(
     command: &mut Command,
 ) -> io::Result<ExitStatus> {
     let mut stdout = io::stdout();
+    disable_distinct_keys();
     execute!(stdout, DisableMouseCapture, LeaveAlternateScreen)?;
     if let Err(err) = disable_raw_mode() {
         let _ = execute!(stdout, EnterAlternateScreen, EnableMouseCapture);
+        enable_distinct_keys();
         let _ = terminal.clear();
         return Err(err);
     }
@@ -92,6 +110,7 @@ pub fn run_external(
 
     let resume_raw = enable_raw_mode();
     let resume_screen = execute!(stdout, EnterAlternateScreen, EnableMouseCapture);
+    enable_distinct_keys();
     let resume_clear = terminal.clear();
 
     let status = child_result?;

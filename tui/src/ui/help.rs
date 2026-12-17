@@ -1,16 +1,3 @@
-// DISAGREEMENT: Docs state "End to jump to latest, and ... Active runs also show Live; `G` and `L` are its keyboard shortcuts", distinguishing End from G/L. In handle_key, `KeyCode::End | KeyCode::Char('G') | KeyCode::Char('L')` all map identically to `app.rejoin_live()`.
-// DISAGREEMENT: Docs omit Up/Down or `j`/`k` navigation inside the Inspector pane, whereas handle_key handles Up/`k` and Down/`j` across all four Inspector tabs (Steps: step back/forward; Trace: select trace entry; Conversation: select conversation entry; Info: scroll).
-// DISAGREEMENT: Docs call the left pane "Browser", whereas handle_key refers to `Focus::Runs`.
-// DISAGREEMENT: Docs mention mouse actions (clicking buttons, nodes, and dragging borders/graph), whereas handle_key only handles keyboard events.
-//
-// WIRING:
-// 1. In `tui/src/ui/timeline.rs` (normal hint):
-//    Old: `format!(" {}x  f: follow  z: density  ,: theme  q: quit", view.speed),`
-//    New: `format!(" {}x  {}", view.speed, super::help::FOOTER_KEYS),`
-// 2. In `tui/src/ui/timeline.rs` (empty-state hint):
-//    Old: `" ,: theme  Tab: focus  q: quit",`
-//    New: `super::help::FOOTER_KEYS_EMPTY,`
-
 use crate::theme::Palette;
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::layout::Rect;
@@ -19,22 +6,20 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 use ratatui::Frame;
 
-pub const FOOTER_KEYS: &str =
-    "?: help  q: quit  [ ]: rewind / forward  f: follow  z: view  ,: theme";
-pub const FOOTER_KEYS_EMPTY: &str = " ,: theme  Tab: focus  ?: help  q: quit";
-/// Key hints on the run list screen.
-pub const FOOTER_KEYS_RUN_LIST: &str =
-    "Enter: open run  j/k: select  /: filter  a: active only  ,: theme  ?: help  q: quit";
+/// Key hints on the run screen's bottom line.
+pub const FOOTER_KEYS: &str = "?: help  Esc: back  [ ]: rewind / forward  q: quit";
+/// Key hints on the run list screen's bottom line.
+pub const FOOTER_KEYS_EMPTY: &str =
+    " Enter: open run  j/k: select  /: filter  a: active only  ,: theme  ?: help  q: quit";
 
 pub const GROUP_ORDER: &[&str] = &[
-    "Replay",
-    "Focus",
-    "Graph (list view)",
-    "Graph (canvas view)",
+    "Run list",
+    "Run screen",
+    "Stages",
     "Graph",
+    "Details",
+    "Replay",
     "Symbols",
-    "Runs",
-    "Inspector",
     "Run control",
     "Traces and source",
     "Theme",
@@ -49,139 +34,198 @@ pub struct Binding {
 }
 
 pub const BINDINGS: &[Binding] = &[
+    // Run list
+    Binding {
+        group: "Run list",
+        keys: "j / k / Up / Down",
+        action: "select the next / previous run",
+    },
+    Binding {
+        group: "Run list",
+        keys: "PgUp / PgDn",
+        action: "move 10 runs up / down",
+    },
+    Binding {
+        group: "Run list",
+        keys: "Home / End",
+        action: "first / last run",
+    },
+    Binding {
+        group: "Run list",
+        keys: "Enter",
+        action: "open the selected run",
+    },
+    Binding {
+        group: "Run list",
+        keys: "/",
+        action: "filter runs (type to narrow; space = AND)",
+    },
+    Binding {
+        group: "Run list",
+        keys: "a",
+        action: "toggle active-only runs",
+    },
+    // Run screen
+    Binding {
+        group: "Run screen",
+        keys: "Enter",
+        action: "open the selected stage's details, under the stages",
+    },
+    Binding {
+        group: "Run screen",
+        keys: "Esc",
+        action: "go back one level: maximized panel, details, then the run list",
+    },
+    Binding {
+        group: "Run screen",
+        keys: "Tab / Shift+Tab",
+        action: "move focus to the next / previous panel",
+    },
+    Binding {
+        group: "Run screen",
+        keys: "M",
+        action: "maximize the focused panel, or restore it",
+    },
+    Binding {
+        group: "Run screen",
+        keys: "Ctrl+1 / 2 / 3",
+        action: "maximize or restore the stages / graph / details",
+    },
+    Binding {
+        group: "Run screen",
+        keys: "z",
+        action: "maximize or restore the graph",
+    },
+    Binding {
+        group: "Run screen",
+        keys: "n / N",
+        action: "next / previous stage in the order the run took them",
+    },
+    Binding {
+        group: "Run screen",
+        keys: "/",
+        action: "jump to a stage by name (Enter keeps it, Esc closes)",
+    },
+    Binding {
+        group: "Run screen",
+        keys: "t / 1 2 3 4",
+        action: "next tab / Details, Trace, Conversation, Info",
+    },
+    Binding {
+        group: "Run screen",
+        keys: "r",
+        action: "replay to the moment the selected stage finished",
+    },
+    // Stages
+    Binding {
+        group: "Stages",
+        keys: "j / k",
+        action: "select the next / previous stage in the list",
+    },
+    Binding {
+        group: "Stages",
+        keys: "Left / Right",
+        action: "previous / next stage in the order the run took them",
+    },
+    Binding {
+        group: "Stages",
+        keys: "PgUp / PgDn",
+        action: "move 10 stages up / down",
+    },
+    // Graph
+    Binding {
+        group: "Graph",
+        keys: "arrows or hjkl",
+        action: "select the nearest box that way",
+    },
+    Binding {
+        group: "Graph",
+        keys: "+ / -",
+        action: "bigger / smaller boxes",
+    },
+    Binding {
+        group: "Graph",
+        keys: "0",
+        action: "the biggest boxes that show the whole graph",
+    },
+    Binding {
+        group: "Graph",
+        keys: "Shift+arrows",
+        action: "pan a graph that is bigger than its panel",
+    },
+    // Details
+    Binding {
+        group: "Details",
+        keys: "Left / Right",
+        action: "previous / next stage in the order the run took them",
+    },
+    Binding {
+        group: "Details",
+        keys: "j / k",
+        action: "scroll one line (Trace and Conversation: select an item)",
+    },
+    Binding {
+        group: "Details",
+        keys: "PgUp / PgDn",
+        action: "scroll 10 lines",
+    },
+    Binding {
+        group: "Details",
+        keys: "Ctrl-u / Ctrl-d",
+        action: "scroll half a page",
+    },
+    Binding {
+        group: "Details",
+        keys: "Enter",
+        action: "Details, Info: close the panel; Trace, Conversation: expand the item",
+    },
+    Binding {
+        group: "Details",
+        keys: "v",
+        action: "cycle the trace scope (Trace tab)",
+    },
+    Binding {
+        group: "Details",
+        keys: "< / >",
+        action: "previous / next page (Info tab)",
+    },
     // Replay
     Binding {
         group: "Replay",
         keys: "[ / ]",
-        action: "Rewind / forward one step (one node run)",
+        action: "rewind / forward one step (one step run)",
     },
     Binding {
         group: "Replay",
         keys: "( / )",
-        action: "One recorded event back / forward (finer than a step)",
+        action: "one recorded event back / forward (finer than a step)",
     },
     Binding {
         group: "Replay",
         keys: "Space",
-        action: "Toggle playback (play / pause)",
+        action: "play / pause",
     },
     Binding {
         group: "Replay",
         keys: "Home / g",
-        action: "Move to start",
+        action: "move to the start",
     },
     Binding {
         group: "Replay",
         keys: "End / G / L",
-        action: "Jump to latest / rejoin live",
+        action: "jump to the latest step / rejoin live",
     },
     Binding {
         group: "Replay",
         keys: "{ / }",
-        action: "Slower / faster playback",
-    },
-    // Focus
-    Binding {
-        group: "Focus",
-        keys: "Tab",
-        action: "Move focus to the next pane (Graph, then Inspector)",
+        action: "slower / faster playback",
     },
     Binding {
-        group: "Focus",
-        keys: "Shift+Tab",
-        action: "Cycle focus backwards",
-    },
-    Binding {
-        group: "Focus",
-        keys: "t",
-        action: "Cycle inspector tab",
-    },
-    Binding {
-        group: "Focus",
-        keys: "1 / 2 / 3 / 4",
-        action: "Select Steps / Trace / Conversation / Info tab",
-    },
-    Binding {
-        group: "Focus",
-        keys: "m / M",
-        action: "Maximize focused pane",
-    },
-    Binding {
-        group: "Focus",
-        keys: "Z",
-        action: "Maximize graph",
-    },
-    Binding {
-        group: "Focus",
-        keys: "Alt+j / Alt+k",
-        action: "Resize graph/inspector split",
-    },
-    // Graph
-    Binding {
-        group: "Graph (list view)",
-        keys: "j / k",
-        action: "next / previous node in topological order",
-    },
-    Binding {
-        group: "Graph (list view)",
-        keys: "h / l",
-        action: "jump to the upstream / downstream node along an edge",
-    },
-    Binding {
-        group: "Graph (list view)",
-        keys: "PgUp / PgDn",
-        action: "move 10 nodes up / down",
-    },
-    Binding {
-        group: "Graph (list view)",
-        keys: "/",
-        action: "jump to a node by name (Enter keeps it, Esc closes)",
-    },
-    Binding {
-        group: "Graph (list view)",
-        keys: "r",
-        action: "replay to the moment the selected node finished",
-    },
-    Binding {
-        group: "Graph (list view)",
-        keys: "n / N",
-        action: "next / previous attempt of the selected node",
-    },
-    Binding {
-        group: "Graph (canvas view)",
-        keys: "arrows or hjkl",
-        action: "move to the nearest node that way",
-    },
-    Binding {
-        group: "Graph (canvas view)",
-        keys: "Shift+arrows",
-        action: "pan the graph",
-    },
-    Binding {
-        group: "Graph (canvas view)",
-        keys: "n / N",
-        action: "next / previous node",
-    },
-    Binding {
-        group: "Graph (canvas view)",
-        keys: "0",
-        action: "Reset pan and enable follow",
-    },
-    Binding {
-        group: "Graph",
+        group: "Replay",
         keys: "f",
-        action: "Keep the replay position in view (follow)",
+        action: "keep the selection on the replay position (follow)",
     },
-    Binding {
-        group: "Graph",
-        keys: "Enter",
-        action: "open the node details popup (h/l or arrows: previous/next executed step)",
-    },
-    Binding {
-        group: "Graph",
-        keys: "z / + / -",
-        action: "Cycle list / boxed canvas / compact canvas view",
-    },
+    // Symbols
     Binding {
         group: "Symbols",
         keys: "✓  ✗",
@@ -220,65 +264,12 @@ pub const BINDINGS: &[Binding] = &[
     Binding {
         group: "Symbols",
         keys: "2×",
-        action: "the step ran twice; n / N picks the attempt shown",
+        action: "the stage ran twice; n / N visits each time",
     },
     Binding {
         group: "Symbols",
         keys: "┌ │ └",
         action: "alternative branches at the same depth",
-    },
-    // Runs
-    Binding {
-        group: "Runs",
-        keys: "Up / Down / j / k",
-        action: "Select previous / next run on the run list",
-    },
-    Binding {
-        group: "Runs",
-        keys: "Enter",
-        action: "open the selected run on its own screen: its graph, steps and inspector",
-    },
-    Binding {
-        group: "Runs",
-        keys: "Esc",
-        action: "back from the run screen to the run list, the run still selected \
-                 (after any popup, help, zoom or prompt is closed)",
-    },
-    Binding {
-        group: "Runs",
-        keys: "/",
-        action: "filter runs (type to narrow; space = AND)",
-    },
-    Binding {
-        group: "Runs",
-        keys: "a",
-        action: "toggle active-only runs",
-    },
-    // Inspector
-    Binding {
-        group: "Inspector",
-        keys: "Up / Down / j / k",
-        action: "Select item or scroll (tab-dependent)",
-    },
-    Binding {
-        group: "Inspector",
-        keys: "Enter",
-        action: "Expand / collapse selected step, trace, or entry",
-    },
-    Binding {
-        group: "Inspector",
-        keys: "v",
-        action: "Cycle trace scope (Trace tab)",
-    },
-    Binding {
-        group: "Inspector",
-        keys: "< / >",
-        action: "Previous / next page (Info tab)",
-    },
-    Binding {
-        group: "Inspector",
-        keys: "PageUp / PageDown",
-        action: "Scroll inspector content",
     },
     // Run control
     Binding {
@@ -311,17 +302,17 @@ pub const BINDINGS: &[Binding] = &[
     Binding {
         group: "Theme",
         keys: ",",
-        action: "Open theme picker",
+        action: "open the theme picker",
     },
     Binding {
         group: "Theme",
         keys: "Up / Down / j / k",
-        action: "Preview previous / next theme (in picker)",
+        action: "preview the previous / next theme (in the picker)",
     },
     Binding {
         group: "Theme",
         keys: "Enter / Esc",
-        action: "Apply / cancel theme selection (in picker)",
+        action: "apply / cancel the theme (in the picker)",
     },
     // General
     Binding {
@@ -332,7 +323,7 @@ pub const BINDINGS: &[Binding] = &[
     Binding {
         group: "General",
         keys: "q / Ctrl-C",
-        action: "Quit",
+        action: "quit",
     },
 ];
 
@@ -598,35 +589,29 @@ mod tests {
     #[test]
     fn every_new_binding_is_present() {
         let expected = [
-            ("Runs", "/", "filter runs (type to narrow; space = AND)"),
-            ("Runs", "a", "toggle active-only runs"),
+            ("Run list", "Enter", "open the selected run"),
+            ("Run list", "/", "filter runs (type to narrow; space = AND)"),
+            (
+                "Run screen",
+                "Enter",
+                "open the selected stage's details, under the stages",
+            ),
+            (
+                "Run screen",
+                "M",
+                "maximize the focused panel, or restore it",
+            ),
+            (
+                "Run screen",
+                "n / N",
+                "next / previous stage in the order the run took them",
+            ),
+            ("Details", "Ctrl-u / Ctrl-d", "scroll half a page"),
             ("Run control", "p", "pause or resume the selected run"),
             ("Run control", "x", "cancel the selected run (asks y/N)"),
             ("Traces and source", "o", "open the run's agent traces"),
-            (
-                "Traces and source",
-                "e",
-                "edit the run's workflow source in $VISUAL/$EDITOR",
-            ),
             ("Traces and source", "y", "copy the run id to the clipboard"),
             ("General", "?", "this help"),
-            (
-                "Graph (canvas view)",
-                "arrows or hjkl",
-                "move to the nearest node that way",
-            ),
-            ("Graph (canvas view)", "Shift+arrows", "pan the graph"),
-            ("Graph (canvas view)", "n / N", "next / previous node"),
-            (
-                "Graph (list view)",
-                "n / N",
-                "next / previous attempt of the selected node",
-            ),
-            (
-                "Graph",
-                "Enter",
-                "open the node details popup (h/l or arrows: previous/next executed step)",
-            ),
         ];
 
         for (group, keys, action) in expected {
@@ -759,12 +744,11 @@ mod tests {
     fn footer_constants_match_exact_text() {
         assert_eq!(
             FOOTER_KEYS,
-            "?: help  q: quit  [ ]: rewind / forward  f: follow  z: view  ,: theme"
+            "?: help  Esc: back  [ ]: rewind / forward  q: quit"
         );
-        assert_eq!(FOOTER_KEYS_EMPTY, " ,: theme  Tab: focus  ?: help  q: quit");
         assert_eq!(
-            FOOTER_KEYS_RUN_LIST,
-            "Enter: open run  j/k: select  /: filter  a: active only  ,: theme  ?: help  q: quit"
+            FOOTER_KEYS_EMPTY,
+            " Enter: open run  j/k: select  /: filter  a: active only  ,: theme  ?: help  q: quit"
         );
     }
 }

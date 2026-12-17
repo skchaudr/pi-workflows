@@ -7,15 +7,19 @@
 
 use super::graph::style_for;
 use crate::format::sanitize_text;
-use crate::render::{GraphRow, GraphRowEdge, NodeBounds, NodeStatus};
+use crate::render::{GraphRow, GraphRowEdge, NodeBounds, NodeStatus, NEVER_RAN_GLYPH};
 use crate::theme::Palette;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthStr;
 
+/// Cells kept for a status word such as `timed out`, so edges never move
+/// between lines when a status changes.
+const STATUS_WORD_WIDTH: usize = 11;
+/// Fixed cells of a row beside its name and type badge.
+const ROW_FIXED_WIDTH: usize = 23;
 /// Rank number, branch connector, status glyph, and their separators.
 const PREFIX_WIDTH: usize = 7;
-const NOT_RUN_GLYPH: char = '⊘';
 
 /// Symbol key for the list, shown in the graph pane's title bar.
 pub fn legend(palette: &Palette) -> Line<'static> {
@@ -42,7 +46,7 @@ pub fn legend(palette: &Palette) -> Line<'static> {
             Some(NodeStatus::Queued),
             "not reached yet",
         ),
-        (NOT_RUN_GLYPH, None, "never ran"),
+        (NEVER_RAN_GLYPH, None, "never ran"),
     ] {
         let style = status.map_or(muted, |status| {
             fg(style_for(status.style(), palette), palette)
@@ -155,17 +159,17 @@ fn edge_style(edge: &GraphRowEdge, palette: &Palette) -> Style {
 /// `run_finished` marks nodes that never ran in a finished run as "not run"
 /// instead of pending.
 pub fn build(rows: &[GraphRow], width: usize, run_finished: bool, palette: &Palette) -> ListView {
-    let label_width = rows
-        .iter()
-        .map(|row| UnicodeWidthStr::width(row.label.as_str()))
-        .max()
-        .unwrap_or(0)
-        .min((width / 2).max(8));
     let badge_width = rows
         .iter()
         .map(|row| UnicodeWidthStr::width(row.type_badge.as_str()))
         .max()
         .unwrap_or(0);
+    let label_width = rows
+        .iter()
+        .map(|row| UnicodeWidthStr::width(row.label.as_str()))
+        .max()
+        .unwrap_or(0)
+        .min(width.saturating_sub(ROW_FIXED_WIDTH + badge_width).max(8));
     let muted = Style::default().fg(palette.muted);
     let mut lines = Vec::new();
     let mut bounds = Vec::new();
@@ -194,7 +198,7 @@ pub fn build(rows: &[GraphRow], width: usize, run_finished: bool, palette: &Pale
                 format!(
                     "{} ",
                     if not_run {
-                        NOT_RUN_GLYPH
+                        NEVER_RAN_GLYPH
                     } else {
                         row.status.glyph()
                     }
@@ -225,8 +229,9 @@ pub fn build(rows: &[GraphRow], width: usize, run_finished: bool, palette: &Pale
         }
 
         let next = rows.get(index + 1).map(|next| next.node_id.as_str());
-        let edges: Vec<(String, Style)> = shown_edges(row, next)
-            .into_iter()
+        let shown = shown_edges(row, next);
+        let edges: Vec<(String, Style)> = shown
+            .iter()
             .map(|edge| (edge_text(edge), edge_style(edge, palette)))
             .collect();
         let switch = row
@@ -235,21 +240,35 @@ pub fn build(rows: &[GraphRow], width: usize, run_finished: bool, palette: &Pale
             .filter(|_| !edges.is_empty())
             .map(|on| format!("  if {}:", sanitize_text(on)));
         if let Some(switch) = &switch {
-            spans.push(Span::styled(switch.clone(), muted));
+            // Whole or not at all; the details name the switch value too.
+            let used: usize = spans.iter().map(Span::width).sum();
+            if used + UnicodeWidthStr::width(switch.as_str()) <= width {
+                spans.push(Span::styled(switch.clone(), muted));
+            }
         }
-        let used: usize = spans.iter().map(|span| span.width()).sum();
-        let inline: usize = edges
-            .iter()
-            .map(|(text, _)| 2 + UnicodeWidthStr::width(text.as_str()))
-            .sum();
         // Edges ride on the node line when they fit; otherwise they get
-        // their own indented rows so nothing is cut off.
-        let edges_inline = used + inline <= width;
+        // their own indented rows so nothing is cut off. The widths here are
+        // the widest the row can get, so the list keeps its length while the
+        // run or the replay moves.
+        let fixed = ROW_FIXED_WIDTH
+            + label_width
+            + badge_width
+            + STATUS_WORD_WIDTH
+            + switch.as_deref().map_or(0, UnicodeWidthStr::width);
+        let inline: usize = shown
+            .iter()
+            .map(|edge| {
+                let taken_mark = if edge.taken { 0 } else { 2 };
+                2 + UnicodeWidthStr::width(edge_text(edge).as_str()) + taken_mark
+            })
+            .sum();
+        let edges_inline = fixed + inline <= width;
         if edges_inline {
             for (text, style) in &edges {
                 spans.push(Span::styled(format!("  {text}"), *style));
             }
         }
+        let mut extras = Vec::new();
         // A switch row already says which way it went.
         for (key, value) in row.verdicts.iter().filter(|_| row.switch_on.is_none()) {
             let color = if *value {
@@ -257,13 +276,22 @@ pub fn build(rows: &[GraphRow], width: usize, run_finished: bool, palette: &Pale
             } else {
                 palette.warning
             };
-            spans.push(Span::styled(
+            extras.push(Span::styled(
                 format!("  {}: {value}", sanitize_text(key)),
                 Style::default().fg(color).add_modifier(Modifier::BOLD),
             ));
         }
         if !row.detail.is_empty() {
-            spans.push(Span::styled(format!("  {}", row.detail), muted));
+            extras.push(Span::styled(format!("  {}", row.detail), muted));
+        }
+        // Extras show whole or not at all; the details panel has them too.
+        let mut used: usize = spans.iter().map(Span::width).sum();
+        for extra in extras {
+            if used + extra.width() > width {
+                break;
+            }
+            used += extra.width();
+            spans.push(extra);
         }
         lines.push(Line::from(spans));
         if !edges_inline {
@@ -327,49 +355,15 @@ pub fn find(rows: &[GraphRow], query: &str) -> Option<String> {
         .map(|row| row.node_id.clone())
 }
 
-/// Pick the edge to follow: the one the run took, else the first forward
-/// edge, else any edge (a loop).
-fn primary(edges: &[GraphRowEdge]) -> Option<&GraphRowEdge> {
-    edges
-        .iter()
-        .find(|edge| edge.taken && !edge.is_back_edge)
-        .or_else(|| edges.iter().find(|edge| !edge.is_back_edge))
-        .or_else(|| edges.first())
-}
-
-/// `h`: the primary upstream dependency of the current node.
-pub fn upstream(rows: &[GraphRow], current: Option<&str>) -> Option<String> {
-    let Some(index) = index_of(rows, current) else {
-        return step(rows, None, true);
-    };
-    primary(&rows[index].incoming).map(|edge| edge.node_id.clone())
-}
-
-/// `l`: the primary downstream consumer of the current node.
-pub fn downstream(rows: &[GraphRow], current: Option<&str>) -> Option<String> {
-    let Some(index) = index_of(rows, current) else {
-        return step(rows, None, true);
-    };
-    primary(&rows[index].outgoing).map(|edge| edge.node_id.clone())
-}
-
 /// Scroll origin that keeps `node` inside the viewport (with one row of
-/// context when there is room), or centers it when `center` is set. The
-/// origin never goes above the first line or past the last page.
-pub fn scroll_to(
-    node: Option<&NodeBounds>,
-    origin: i64,
-    content: usize,
-    viewport: usize,
-    center: bool,
-) -> i64 {
+/// context when there is room) and otherwise stays put. The origin never
+/// goes above the first line or past the last page.
+pub fn scroll_to(node: Option<&NodeBounds>, origin: i64, content: usize, viewport: usize) -> i64 {
     let max_origin = content.saturating_sub(viewport) as i64;
     let Some(node) = node else {
         return origin.clamp(0, max_origin);
     };
-    let wanted = if center {
-        node.y + node.height / 2 - viewport as i64 / 2
-    } else if node.y - 1 < origin {
+    let wanted = if node.y - 1 < origin {
         node.y - 1
     } else if node.y + node.height + 1 > origin + viewport as i64 {
         node.y + node.height + 1 - viewport as i64
@@ -410,7 +404,6 @@ mod tests {
             verdicts: Vec::new(),
             is_start: rank == 0,
             is_end: false,
-            incoming: Vec::new(),
             outgoing: Vec::new(),
         }
     }
@@ -422,15 +415,11 @@ mod tests {
             edge("a", Some("left"), false, true),
             edge("b", Some("right"), false, false),
         ];
-        start.incoming = vec![edge("end", Some("retry"), true, false)];
         let mut a = row("a", 1, 0, 2);
-        a.incoming = vec![edge("start", Some("left"), false, true)];
         a.outgoing = vec![edge("end", None, false, true)];
         let mut b = row("b", 1, 1, 2);
-        b.incoming = vec![edge("start", Some("right"), false, false)];
         b.outgoing = vec![edge("end", None, false, false)];
         let mut end = row("end", 2, 0, 1);
-        end.incoming = vec![edge("a", None, false, true), edge("b", None, false, false)];
         end.outgoing = vec![edge("start", Some("retry"), true, false)];
         vec![start, a, b, end]
     }
@@ -580,23 +569,11 @@ mod tests {
         assert_eq!(step(&rows, Some("end"), true).as_deref(), Some("end"));
     }
 
-    #[test]
-    fn edge_jumps_prefer_the_taken_forward_path() {
-        let rows = diamond();
-        assert_eq!(downstream(&rows, Some("start")).as_deref(), Some("a"));
-        assert_eq!(upstream(&rows, Some("end")).as_deref(), Some("a"));
-        assert_eq!(upstream(&rows, Some("b")).as_deref(), Some("start"));
-        // Start only has a loop edge coming in; h follows it.
-        assert_eq!(upstream(&rows, Some("start")).as_deref(), Some("end"));
-        // End only has a loop edge going out; l follows it.
-        assert_eq!(downstream(&rows, Some("end")).as_deref(), Some("start"));
-    }
-
     /// Every golden layout fixture: each definition node gets exactly one row,
-    /// row order never changes across replay positions, and h/l only land
-    /// on real edge neighbours.
+    /// and neither the row order nor the list length changes across replay
+    /// positions.
     #[test]
-    fn fixture_rows_are_complete_stable_and_edge_navigable() {
+    fn fixture_rows_are_complete_and_keep_their_order_and_length() {
         use crate::layout::layout_graph;
         use crate::render::{graph_rows, GraphView};
         use crate::state::types::{DefinitionSnapshot, RunState, WorkflowDisplay};
@@ -636,6 +613,7 @@ mod tests {
             };
             let layout = layout_graph(&snapshot);
             let mut expected_order: Option<Vec<String>> = None;
+            let mut lengths: [Option<usize>; 4] = [None; 4];
             for index in -1..state.steps.len() as i64 {
                 let at_latest = index == state.steps.len() as i64 - 1;
                 let rows = graph_rows(&view, &layout, index, at_latest, 0).unwrap();
@@ -654,24 +632,16 @@ mod tests {
                         assert_eq!(&order, expected, "fixture {name}: order at step {index}")
                     }
                 }
-                for row in &rows {
-                    if let Some(up) = upstream(&rows, Some(&row.node_id)) {
-                        assert!(
-                            row.incoming.iter().any(|edge| edge.node_id == up),
-                            "fixture {name}: h from {} went to {up}",
-                            row.node_id
-                        );
-                    }
-                    if let Some(down) = downstream(&rows, Some(&row.node_id)) {
-                        assert!(
-                            row.outgoing.iter().any(|edge| edge.node_id == down),
-                            "fixture {name}: l from {} went to {down}",
-                            row.node_id
-                        );
-                    }
+                for (slot, width) in [40, 60, 90, 140].into_iter().enumerate() {
+                    let view = build(&rows, width, false, &Palette::catppuccin());
+                    assert_eq!(view.bounds.len(), rows.len(), "fixture {name}");
+                    let expected = *lengths[slot].get_or_insert(view.lines.len());
+                    assert_eq!(
+                        view.lines.len(),
+                        expected,
+                        "fixture {name}: list length at step {index}, width {width}"
+                    );
                 }
-                let view = build(&rows, 60, false, &Palette::catppuccin());
-                assert_eq!(view.bounds.len(), rows.len(), "fixture {name}");
             }
         }
     }
@@ -685,10 +655,9 @@ mod tests {
             width: 10,
             height: 2,
         };
-        assert_eq!(scroll_to(Some(&node), 0, 40, 10, false), 23);
-        assert_eq!(scroll_to(Some(&node), 25, 40, 10, false), 25);
-        assert_eq!(scroll_to(Some(&node), 0, 40, 10, true), 26);
-        assert_eq!(scroll_to(Some(&node), 0, 5, 10, true), 0);
-        assert_eq!(scroll_to(None, 99, 40, 10, false), 30);
+        assert_eq!(scroll_to(Some(&node), 0, 40, 10), 23);
+        assert_eq!(scroll_to(Some(&node), 25, 40, 10), 25);
+        assert_eq!(scroll_to(Some(&node), 0, 5, 10), 0);
+        assert_eq!(scroll_to(None, 99, 40, 10), 30);
     }
 }

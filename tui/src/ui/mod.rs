@@ -1,6 +1,6 @@
-//! The interactive TUI (see docs/TUI_VIEWER.md): a full-width run list, then
-//! one run on its own screen: the graph pane, an inspector with
-//! steps/trace/conversation/info tabs, and a replay transport. Works against a local runs directory, a single run, or a
+//! The interactive TUI (see docs/TUI_VIEWER.md): a runs sidebar, the graph
+//! pane, an inspector with steps/trace/conversation/info tabs, and a replay
+//! transport. Works against a local runs directory, a single run, or a
 //! `piw serve` WebSocket server; all three feed the same view model.
 
 mod clipboard;
@@ -11,13 +11,13 @@ mod graph;
 mod graph_list;
 mod graph_nav;
 mod help;
-mod node_modal;
 mod node_walk;
 mod notice;
-pub mod pane_zoom;
+mod rich_text;
 mod run_command;
 mod run_filter;
 mod run_list;
+mod step_details;
 mod theme_picker;
 mod timeline;
 mod trace_picker;
@@ -48,7 +48,7 @@ use crossterm::event::{
 use notice::Notice;
 use ratatui::backend::TestBackend;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
-use ratatui::style::{Modifier, Style, Stylize as _};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 use ratatui::{Frame, Terminal};
@@ -60,12 +60,19 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const PLAY_STEP_INTERVAL: Duration = Duration::from_millis(700);
-const DEFAULT_NODE_STYLE: GraphNodeStyle = GraphNodeStyle::Box;
-const DEFAULT_SIDEBAR_WIDTH: u16 = 34;
-const MIN_SIDEBAR_WIDTH: u16 = 12;
-const MIN_MAIN_WIDTH: u16 = 24;
-const MIN_GRAPH_HEIGHT: u16 = 5;
-const MIN_INSPECTOR_HEIGHT: u16 = 5;
+/// Graph box sizes, biggest first. A run opens on the biggest one that
+/// shows the whole graph; `+` and `-` pick another.
+const GRAPH_STYLES: [GraphNodeStyle; 3] = [
+    GraphNodeStyle::Box,
+    GraphNodeStyle::Small,
+    GraphNodeStyle::Line,
+];
+/// Narrower screens show one column: the stages with the details below them,
+/// or the graph alone while it has focus.
+const STACK_BELOW_WIDTH: u16 = 100;
+/// Width of the left column, so the graph keeps the rest of the screen.
+const STAGES_MIN_WIDTH: u16 = 40;
+const STAGES_MAX_WIDTH: u16 = 66;
 const ONCE_WIDTH: u16 = 120;
 const ONCE_HEIGHT: u16 = 40;
 const ONCE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -318,55 +325,28 @@ impl Provider {
     }
 }
 
-/// Which screen `piw` shows: every run, or one run on its own.
+/// Which screen is shown: every run, or one run and nothing else.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Screen {
-    RunList,
+    Runs,
     Run,
 }
 
+/// The panels of the run screen. The one with keyboard focus is also the one
+/// `M` maximizes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Focus {
-    Runs,
+enum Panel {
+    /// Every stage of the workflow.
+    Stages,
+    /// The whole workflow drawn as boxes.
     Graph,
-    Inspector,
-}
-
-impl Focus {
-    fn pane_id(self) -> pane_zoom::PaneId {
-        match self {
-            Focus::Runs => pane_zoom::PaneId::Runs,
-            Focus::Graph => pane_zoom::PaneId::Graph,
-            Focus::Inspector => pane_zoom::PaneId::Inspector,
-        }
-    }
-
-    fn in_zoom(self, zoom: pane_zoom::ZoomMode) -> Self {
-        match zoom {
-            pane_zoom::ZoomMode::Split => self,
-            pane_zoom::ZoomMode::Maximized(pane_zoom::PaneId::Runs) => Self::Runs,
-            pane_zoom::ZoomMode::Maximized(pane_zoom::PaneId::Graph) => Self::Graph,
-            pane_zoom::ZoomMode::Maximized(pane_zoom::PaneId::Inspector) => Self::Inspector,
-        }
-    }
-
-    fn cycle(self, reverse: bool, show_sidebar: bool, zoom: pane_zoom::ZoomMode) -> Self {
-        if zoom != pane_zoom::ZoomMode::Split {
-            return self.in_zoom(zoom);
-        }
-        match (self, reverse, show_sidebar) {
-            (Self::Runs, false, _) | (Self::Inspector, true, _) => Self::Graph,
-            (Self::Graph, false, _) | (Self::Runs, true, _) => Self::Inspector,
-            (Self::Inspector, false, true) | (Self::Graph, true, true) => Self::Runs,
-            (Self::Inspector, false, false) => Self::Graph,
-            (Self::Graph, true, false) => Self::Inspector,
-        }
-    }
+    /// The selected stage, under the stage list once Enter opens it.
+    Details,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum InspectorTab {
-    Steps,
+    Details,
     Trace,
     Conversation,
     Info,
@@ -375,35 +355,27 @@ enum InspectorTab {
 impl InspectorTab {
     fn next(self) -> Self {
         match self {
-            InspectorTab::Steps => InspectorTab::Trace,
+            InspectorTab::Details => InspectorTab::Trace,
             InspectorTab::Trace => InspectorTab::Conversation,
             InspectorTab::Conversation => InspectorTab::Info,
-            InspectorTab::Info => InspectorTab::Steps,
+            InspectorTab::Info => InspectorTab::Details,
         }
     }
 
     fn index(self) -> usize {
         match self {
-            InspectorTab::Steps => 0,
+            InspectorTab::Details => 0,
             InspectorTab::Trace => 1,
             InspectorTab::Conversation => 2,
             InspectorTab::Info => 3,
         }
     }
 
-    const ALL: [Self; 4] = [Self::Steps, Self::Trace, Self::Conversation, Self::Info];
-
-    /// In list view the first tab shows the selected node, not a step list.
-    fn title_in(self, list_view: bool) -> &'static str {
-        match self {
-            InspectorTab::Steps if list_view => "Node",
-            other => other.title(),
-        }
-    }
+    const ALL: [Self; 4] = [Self::Details, Self::Trace, Self::Conversation, Self::Info];
 
     fn title(self) -> &'static str {
         match self {
-            InspectorTab::Steps => "Steps",
+            InspectorTab::Details => "Details",
             InspectorTab::Trace => "Trace",
             InspectorTab::Conversation => "Conversation",
             InspectorTab::Info => "Info",
@@ -412,7 +384,7 @@ impl InspectorTab {
 
     fn symbol(self) -> &'static str {
         match self {
-            InspectorTab::Steps => "◆",
+            InspectorTab::Details => "▸",
             InspectorTab::Trace => "≡",
             InspectorTab::Conversation => "●",
             InspectorTab::Info => "ⓘ",
@@ -451,16 +423,13 @@ impl TraceScope {
     }
 }
 
+/// A left-button press in the graph pane: a click selects, a drag pans.
 #[derive(Clone, Copy)]
-enum DragTarget {
-    Graph {
-        start_x: u16,
-        start_y: u16,
-        origin_x: i64,
-        origin_y: i64,
-    },
-    Sidebar,
-    Inspector,
+struct GraphDrag {
+    start_x: u16,
+    start_y: u16,
+    origin_x: i64,
+    origin_y: i64,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -470,44 +439,22 @@ struct GraphCacheKey {
     replay_position: i64,
     graph_cursor: u64,
     at_latest: bool,
-    node_style: GraphNodeStyle,
-    list_view: bool,
+    /// `None` for the stage list, which has no box size.
+    node_style: Option<GraphNodeStyle>,
     elapsed_second: i64,
 }
 
-/// What the graph pane draws: the canvas, or the topological list rows.
-enum GraphContent {
-    Canvas(RenderedGraph),
-    Rows(Vec<GraphRow>),
-}
-
-impl GraphContent {
-    fn canvas(&self) -> Option<&RenderedGraph> {
-        match self {
-            GraphContent::Canvas(rendered) => Some(rendered),
-            GraphContent::Rows(_) => None,
-        }
-    }
-
-    fn rows(&self) -> Option<&Vec<GraphRow>> {
-        match self {
-            GraphContent::Rows(rows) => Some(rows),
-            GraphContent::Canvas(_) => None,
-        }
-    }
-}
-
-struct GraphCache {
+struct GraphCache<T> {
     key: GraphCacheKey,
-    content: Option<GraphContent>,
+    content: Option<T>,
 }
 
-fn cached_graph(
-    cache: &mut Option<GraphCache>,
+fn cached_graph<T>(
+    cache: &mut Option<GraphCache<T>>,
     key: GraphCacheKey,
     projection_ready: bool,
-    render: impl FnOnce() -> Option<GraphContent>,
-) -> Option<&GraphContent> {
+    render: impl FnOnce() -> Option<T>,
+) -> Option<&T> {
     if projection_ready && cache.as_ref().is_none_or(|entry| entry.key != key) {
         *cache = Some(GraphCache {
             key: key.clone(),
@@ -517,12 +464,91 @@ fn cached_graph(
     // Keep drawing the same graph while the server loads a new replay position.
     cache
         .as_ref()
-        .filter(|entry| {
-            entry.key.run_id == key.run_id
-                && entry.key.node_style == key.node_style
-                && entry.key.list_view == key.list_view
-        })
+        .filter(|entry| entry.key.run_id == key.run_id && entry.key.node_style == key.node_style)
         .and_then(|entry| entry.content.as_ref())
+}
+
+/// The box size picked for one run and one graph panel size. It is kept, so
+/// replay and live updates never change the size of the boxes.
+struct FittedStyle {
+    run_id: String,
+    viewport: (usize, usize),
+    style: GraphNodeStyle,
+}
+
+/// The biggest box size that shows the whole graph. When none does, small
+/// boxes: they keep the shape readable and the view follows the selection.
+fn fitting_style(
+    viewport: (usize, usize),
+    size: impl Fn(GraphNodeStyle) -> Option<(usize, usize)>,
+) -> Option<GraphNodeStyle> {
+    for style in [GraphNodeStyle::Box, GraphNodeStyle::Small] {
+        let (width, height) = size(style)?;
+        if width <= viewport.0 && height <= viewport.1 {
+            return Some(style);
+        }
+    }
+    Some(GraphNodeStyle::Small)
+}
+
+/// Where each panel goes. A panel that is not on screen gets an empty area.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct RunPanels {
+    stages: Rect,
+    graph: Rect,
+    details: Rect,
+}
+
+/// Two panels until Enter opens the details, then three. The graph never
+/// changes size or place when the details open or close.
+fn run_panels(
+    main: Rect,
+    focus: Panel,
+    maximized: bool,
+    details_open: bool,
+    stage_lines: usize,
+) -> RunPanels {
+    let mut panels = RunPanels::default();
+    let stacked = main.width < STACK_BELOW_WIDTH;
+    if maximized || (stacked && focus == Panel::Graph) {
+        match focus {
+            Panel::Stages => panels.stages = main,
+            Panel::Graph => panels.graph = main,
+            Panel::Details => panels.details = main,
+        }
+        return panels;
+    }
+    let column = if stacked {
+        main
+    } else {
+        Rect {
+            width: stage_column_width(main.width),
+            ..main
+        }
+    };
+    if !stacked {
+        panels.graph = Rect {
+            x: main.x + column.width,
+            width: main.width - column.width,
+            ..main
+        };
+    }
+    panels.stages = column;
+    if details_open {
+        let wanted = (stage_lines as u16).saturating_add(2);
+        let most = (main.height * 2 / 5).max(main.height.min(5));
+        panels.stages.height = wanted.min(most);
+        panels.details = Rect {
+            y: main.y + panels.stages.height,
+            height: main.height - panels.stages.height,
+            ..column
+        };
+    }
+    panels
+}
+
+fn stage_column_width(width: u16) -> u16 {
+    (width * 2 / 5).clamp(STAGES_MIN_WIDTH, STAGES_MAX_WIDTH)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -532,32 +558,18 @@ enum TemporalDelay {
     Invalid,
 }
 
-/// The node details popup: its scroll state plus the detail built for the
-/// node it shows, rebuilt every frame so a live run stays current.
-struct NodeModal {
-    state: node_modal::NodeModalState,
-    node_id: String,
-    detail: node_modal::NodeDetail,
-    /// 1-based index in execution order, and how many steps ran.
-    position: (usize, usize),
-    /// Set when this node ran more than once (`2 of 3`).
-    attempt: Option<String>,
-}
-
 struct App {
     provider: Provider,
-    /// The run list, or the selected run on its own.
     screen: Screen,
-    /// Whether the sidebar is shown. The run screen shows one run, so it is
-    /// always hidden.
-    show_sidebar: bool,
-    sidebar_collapsed: bool,
-    sidebar_explicit: bool,
-    sidebar_width: u16,
-    inspector_height: Option<u16>,
     selected_run: Option<String>,
     runs_scroll: usize,
-    focus: Focus,
+    focus: Panel,
+    /// The focused panel fills the screen.
+    maximized: bool,
+    /// The details panel is on screen, under the stage list.
+    details_open: bool,
+    /// The panel that gets focus back when the details close.
+    details_from: Panel,
     /// Workflow replay position: `None` = live/latest; `Some(i)` = after step i.
     replay: Option<i64>,
     /// Temporal replay position: `None` = newest event; `Some(-1)` = before
@@ -566,29 +578,38 @@ struct App {
     playing: bool,
     last_play_step: Instant,
     playback_speed_index: usize,
-    node_style: GraphNodeStyle,
-    /// Graph pane shows the topological node list instead of the canvas.
-    list_view: bool,
+    /// Box size picked with `+`/`-`; `None` picks the biggest that fits.
+    node_style: Option<GraphNodeStyle>,
+    fitted_style: Option<FittedStyle>,
     follow: bool,
     /// Canvas coordinate shown at the viewport's top-left. Negative origins
     /// provide the padding needed to truly center edge nodes and small graphs.
     graph_offset: (i64, i64),
+    /// The user panned the graph: leave it there until the selection moves.
+    graph_panned: bool,
     graph_nodes: Vec<NodeBounds>,
-    /// Keyboard focus in the graph pane; may be a node that has not run yet.
+    /// First stage list line on screen, and whether the wheel moved it.
+    stages_scroll: i64,
+    stages_panned: bool,
+    stage_bounds: Vec<NodeBounds>,
+    /// The selected stage, in every panel; may be one that has not run yet.
     focused_node: Option<String>,
-    /// List view: the attempt of `focused_node` the inspector shows (`n`/`N`).
-    /// `None` shows the node's latest attempt at the replay position.
+    /// The attempt of `focused_node` the details show. `None`
+    /// shows the step's latest attempt at the replay position.
     inspected_attempt: Option<String>,
-    /// List view: lines the last frame drew, so the graph pane can shrink to
-    /// its content and give the inspector the rest.
-    list_line_count: usize,
-    node_modal: Option<NodeModal>,
-    graph_cache: Option<GraphCache>,
-    dragging: Option<DragTarget>,
+    /// A run just opened: once its steps load, a finished run selects its
+    /// first step so reading starts at the top.
+    open_at_first_step: bool,
+    /// Attempt whose artifacts were last requested for the details column.
+    artifacts_requested: Option<String>,
+    /// Artifact paths the last frame wants loaded, sent after the frame.
+    pending_artifacts: Option<(String, Vec<String>)>,
+    rows_cache: Option<GraphCache<Vec<GraphRow>>>,
+    graph_cache: Option<GraphCache<RenderedGraph>>,
+    dragging: Option<GraphDrag>,
     tab: InspectorTab,
     inspector_scroll: usize,
     inspector_scrolls: [usize; 4],
-    inspector_expanded: bool,
     trace_scope: TraceScope,
     trace_selected: usize,
     trace_payload_expanded: bool,
@@ -601,7 +622,7 @@ struct App {
     theme_picker: Option<theme_picker::ThemePicker>,
     theme_diagnostic: Option<String>,
     run_filter: run_filter::RunFilter,
-    /// `/` in list view: jump to the first node whose id contains the text.
+    /// `/` on the run screen: jump to the first step whose id contains the text.
     node_search: run_filter::RunFilter,
     help: Option<help::HelpState>,
     trace_picker: Option<trace_picker::TracePicker>,
@@ -609,14 +630,14 @@ struct App {
     notice: Option<Notice>,
     /// Program to run in the foreground once the current key is handled.
     external: Option<external_launch::ExternalAction>,
-    /// Pane zoom, graph/inspector split delta, and sidebar hide.
-    pub pane_layout: pane_zoom::PaneLayoutState,
     /// Pane rectangles from the last draw, for mouse routing.
     frame_rect: Rect,
-    main_rect: Rect,
-    runs_rect: Rect,
+    /// The run list (run list screen).
+    run_list_rect: Rect,
     timeline: timeline::TimelineGeometry,
+    stages_rect: Rect,
     graph_rect: Rect,
+    /// The details panel.
     inspector_rect: Rect,
     inspector_tab_hits: Vec<InspectorTabHit>,
     quit: bool,
@@ -624,7 +645,7 @@ struct App {
 
 pub fn run_local(socket_path: &Path, cli_theme: Option<&str>) -> Result<()> {
     let remote = RemoteRuns::connect_local(socket_path)?;
-    run_app(Provider::Remote(remote), Screen::RunList, None, cli_theme)
+    run_app(Provider::Remote(remote), Screen::Runs, None, cli_theme)
 }
 
 pub fn run_single(socket_path: &Path, run_id: &str, cli_theme: Option<&str>) -> Result<()> {
@@ -675,7 +696,7 @@ pub fn render_single_once(
 
 pub fn run_remote(url: &str, cli_theme: Option<&str>) -> Result<()> {
     let remote = RemoteRuns::connect(url)?;
-    run_app(Provider::Remote(remote), Screen::RunList, None, cli_theme)
+    run_app(Provider::Remote(remote), Screen::Runs, None, cli_theme)
 }
 
 fn run_app(
@@ -690,7 +711,9 @@ fn run_app(
         ratatui::restore();
         return Err(error.into());
     }
+    external_launch::enable_distinct_keys();
     let result = event_loop(&mut terminal, provider, screen, initial_run, resolved_theme);
+    external_launch::disable_distinct_keys();
     let _ = crossterm::execute!(std::io::stdout(), DisableMouseCapture);
     ratatui::restore();
     result
@@ -717,15 +740,19 @@ fn event_loop(
             app.selected_run.take(),
             visible.first().map(|summary| summary.run_id.as_str()),
             selected_available,
-            app.screen == Screen::RunList,
+            app.screen == Screen::Runs,
         );
-        if let Some(run_id) = app.selected_run.clone() {
-            app.provider.ensure_watch(&run_id);
+        // Only the open run is watched; the run list needs summaries only.
+        if app.screen == Screen::Run {
+            if let Some(run_id) = app.selected_run.clone() {
+                app.provider.ensure_watch(&run_id);
+            }
+            app.ensure_step_window();
+            app.ensure_replay_window();
+            app.advance_playback();
         }
-        app.ensure_step_window();
-        app.ensure_replay_window();
-        app.advance_playback();
         terminal.draw(|frame| draw(frame, &mut app, &summaries))?;
+        app.send_pending_artifacts();
 
         if crossterm::event::poll(Duration::from_millis(120))? {
             match crossterm::event::read()? {
@@ -749,42 +776,40 @@ fn create_app(
     initial_run: Option<String>,
     resolved_theme: theme::ResolvedTheme,
 ) -> App {
-    let sidebar_width = resolved_theme
-        .ui
-        .sidebar_width
-        .unwrap_or(DEFAULT_SIDEBAR_WIDTH);
-    let inspector_height = resolved_theme.ui.inspector_height;
     App {
         provider,
         screen,
-        show_sidebar: false,
-        sidebar_collapsed: false,
-        sidebar_explicit: false,
-        sidebar_width,
-        inspector_height,
         selected_run: initial_run,
         runs_scroll: 0,
-        focus: Focus::Graph,
+        focus: Panel::Stages,
+        maximized: false,
+        details_open: false,
+        details_from: Panel::Stages,
         replay: None,
         temporal_replay: None,
         playing: false,
         last_play_step: Instant::now(),
         playback_speed_index: 0,
-        node_style: DEFAULT_NODE_STYLE,
-        list_view: false,
+        node_style: None,
+        fitted_style: None,
         follow: true,
         graph_offset: (0, 0),
+        graph_panned: false,
         graph_nodes: Vec::new(),
+        stages_scroll: 0,
+        stages_panned: false,
+        stage_bounds: Vec::new(),
         focused_node: None,
         inspected_attempt: None,
-        list_line_count: 0,
-        node_modal: None,
+        open_at_first_step: true,
+        artifacts_requested: None,
+        pending_artifacts: None,
+        rows_cache: None,
         graph_cache: None,
         dragging: None,
-        tab: InspectorTab::Steps,
+        tab: InspectorTab::Details,
         inspector_scroll: 0,
         inspector_scrolls: [0; 4],
-        inspector_expanded: false,
         trace_scope: TraceScope::SelectedAttempt,
         trace_selected: 0,
         trace_payload_expanded: false,
@@ -803,11 +828,10 @@ fn create_app(
         cancel_confirm: None,
         notice: None,
         external: None,
-        pane_layout: pane_zoom::PaneLayoutState::default(),
         frame_rect: Rect::default(),
-        main_rect: Rect::default(),
-        runs_rect: Rect::default(),
+        run_list_rect: Rect::default(),
         timeline: timeline::TimelineGeometry::default(),
+        stages_rect: Rect::default(),
         graph_rect: Rect::default(),
         inspector_rect: Rect::default(),
         inspector_tab_hits: Vec::new(),
@@ -1114,7 +1138,7 @@ impl App {
         }
     }
 
-    /// `r` in the list view: move replay to the moment the selected node's
+    /// `r`: move replay to the moment the selected node's
     /// shown attempt finished. A node not reached at the replay position uses
     /// its first attempt in the whole run.
     fn replay_to_selected(&mut self) {
@@ -1239,30 +1263,13 @@ impl App {
         }
     }
 
-    fn request_selected_artifacts(&mut self) {
-        let Some(run_id) = self.selected_run.clone() else {
-            return;
-        };
-        let replay = self.replay;
-        let paths = {
-            let Some(data) = self.provider.data(&run_id) else {
-                return;
-            };
-            let index = replay.unwrap_or(data.step_total as i64 - 1) - data.step_start as i64;
-            let Some(step) = usize::try_from(index)
-                .ok()
-                .and_then(|index| data.state.steps.get(index))
-            else {
-                return;
-            };
-            let mut paths = Vec::new();
-            collect_artifact_paths(&step.prompt, &mut paths);
-            collect_artifact_paths(&step.output, &mut paths);
-            paths.sort();
-            paths.dedup();
-            paths
-        };
-        self.provider.request_artifacts(&run_id, &paths);
+    /// Load the artifacts the last frame's details column refers to.
+    fn send_pending_artifacts(&mut self) {
+        if let Some((run_id, paths)) = self.pending_artifacts.take() {
+            if !paths.is_empty() {
+                self.provider.request_artifacts(&run_id, &paths);
+            }
+        }
     }
 
     fn request_conversation_artifacts(&mut self) {
@@ -1285,47 +1292,6 @@ impl App {
             paths
         };
         self.provider.request_artifacts(&run_id, &paths);
-    }
-
-    /// Show a node's latest step. A mouse click stays within the replay
-    /// position; keyboard navigation (`any_time`) may jump forward to it.
-    fn select_graph_node(&mut self, node_id: &str, any_time: bool) {
-        let Some(run_id) = self.selected_run.clone() else {
-            return;
-        };
-        let replay = self.replay;
-        let selected = {
-            let Some(data) = self.provider.data(&run_id) else {
-                return;
-            };
-            let upper = if any_time {
-                i64::MAX
-            } else {
-                replay.unwrap_or(data.step_total as i64 - 1) - data.step_start as i64
-            };
-            data.state
-                .steps
-                .iter()
-                .enumerate()
-                .rev()
-                .find(|(index, step)| *index as i64 <= upper && step.node_id == node_id)
-                .map(|(index, step)| {
-                    let index = data.step_start as i64 + index as i64;
-                    (
-                        index,
-                        attempt_event_position(&data, &step.attempt_id, index),
-                    )
-                })
-        };
-        if let Some((index, temporal)) = selected {
-            self.temporal_replay = temporal;
-            if temporal.is_some() {
-                self.sync_step_to_temporal();
-            } else {
-                self.replay = Some(index);
-            }
-            self.playing = false;
-        }
     }
 
     /// Move the selection within the runs the filter shows.
@@ -1485,59 +1451,59 @@ impl App {
         });
     }
 
-    fn graph_list_rows(&self) -> Vec<GraphRow> {
-        self.graph_cache
+    fn stage_rows(&self) -> Vec<GraphRow> {
+        self.rows_cache
             .as_ref()
-            .and_then(|cache| cache.content.as_ref())
-            .and_then(GraphContent::rows)
-            .cloned()
+            .and_then(|cache| cache.content.clone())
             .unwrap_or_default()
     }
 
-    /// List view: show the next (`forward`) or previous attempt of the
-    /// focused node in the inspector, wrapping around. Only attempts that have
-    /// happened at the replay position count. The replay position stays put.
-    fn cycle_attempt(&mut self, forward: bool) {
-        let (Some(run_id), Some(node_id)) = (self.selected_run.clone(), self.focused_node.clone())
-        else {
+    /// `n`/`N` everywhere, and the left/right arrows in the stages and the
+    /// details: the next or previous stage in the order the run took them. A
+    /// stage that ran twice is visited twice. The replay position stays put.
+    fn walk_steps(&mut self, forward: bool) {
+        let Some(run_id) = self.selected_run.clone() else {
             return;
         };
         let replay = self.replay;
-        let current = self.inspected_attempt.clone();
-        let picked = {
+        let (stops, before, total) = {
             let Some(data) = self.provider.data(&run_id) else {
                 return;
             };
-            let attempts = visible_attempts(&data, &node_id, replay);
-            let position = current
-                .as_deref()
-                .and_then(|id| attempts.iter().position(|step| step.attempt_id == id))
-                .unwrap_or(attempts.len().saturating_sub(1));
-            (!attempts.is_empty()).then(|| {
-                let next = if forward {
-                    (position + 1) % attempts.len()
-                } else {
-                    (position + attempts.len() - 1) % attempts.len()
+            (walk_stops(&data, replay), data.step_start, data.step_total)
+        };
+        let current = node_walk::position(
+            &stops,
+            self.focused_node.as_deref(),
+            self.inspected_attempt.as_deref(),
+        );
+        match node_walk::step(stops.len(), current, forward) {
+            Some(index) => {
+                let stop = stops[index].clone();
+                self.select_stage(Some(stop.node_id));
+                self.inspected_attempt = stop.attempt_id;
+                self.inspector_scroll = 0;
+            }
+            None => {
+                let text = match (stops.is_empty(), forward) {
+                    (true, _) => "no stage has run yet".to_string(),
+                    (_, true) if replay.is_some() => {
+                        format!("the replay stands here; ] moves it on ({total} steps in all)")
+                    }
+                    (_, true) => "this is the last step of the run".to_string(),
+                    (_, false) if before > 0 => {
+                        "earlier steps are not loaded; [ rewinds to them".to_string()
+                    }
+                    (_, false) => "this is the first step of the run".to_string(),
                 };
-                (attempts[next].attempt_id.clone(), next + 1, attempts.len())
-            })
-        };
-        let Some((attempt_id, ordinal, total)) = picked else {
-            self.notice = Some(Notice::warn(format!(
-                "{node_id} has not run at this replay position"
-            )));
-            return;
-        };
-        self.inspected_attempt = Some(attempt_id);
-        self.inspector_scroll = 0;
-        self.notice = Some(Notice::info(format!(
-            "{node_id}: attempt {ordinal} of {total}"
-        )));
+                self.notice = Some(Notice::info(text));
+            }
+        }
     }
 
-    /// List view: select a node without moving the replay position. The
-    /// inspector shows the node's latest attempt at that position.
-    fn select_list_node(&mut self, node_id: Option<String>) {
+    /// Select a stage in every panel without moving the replay position. The
+    /// details show its latest attempt at that position.
+    fn select_stage(&mut self, node_id: Option<String>) {
         let Some(node_id) = node_id else {
             return;
         };
@@ -1547,220 +1513,156 @@ impl App {
         }
         self.focused_node = Some(node_id);
         self.follow = false;
+        self.graph_panned = false;
+        self.stages_panned = false;
     }
 
     fn graph_viewport(&self) -> (usize, usize) {
-        (
-            self.graph_rect.width.saturating_sub(2) as usize,
-            self.graph_rect.height.saturating_sub(2) as usize,
-        )
+        viewport_of(self.graph_rect)
     }
 
-    fn reveal_graph_node(&mut self, node_id: &str) {
-        if let Some(node) = self.graph_nodes.iter().find(|node| node.node_id == node_id) {
-            self.graph_offset =
-                graph_nav::reveal_offset(node, self.graph_offset, self.graph_viewport());
-        }
-    }
-
-    /// Move keyboard focus to a graph node and show its latest attempt.
-    fn focus_graph_node(&mut self, node_id: Option<String>) {
-        let Some(node_id) = node_id else {
-            return;
-        };
-        self.reveal_graph_node(&node_id);
-        self.select_graph_node(&node_id, true);
+    fn pan_graph(&mut self, dx: i64, dy: i64) {
+        let (x, y) = self.graph_offset;
+        self.graph_offset = (x + dx, y + dy);
+        self.graph_panned = true;
         self.follow = false;
-        self.focused_node = Some(node_id);
     }
 
-    /// Open the details popup on the focused node or a node in the current view.
-    fn open_node_modal(&mut self) {
-        let viewport = self.graph_viewport();
-        let target = if self.focus == Focus::Graph && viewport.0 > 0 && viewport.1 > 0 {
-            graph_nav::focus_anchor(
-                &self.graph_nodes,
-                self.focused_node.as_deref(),
-                self.graph_offset,
-                viewport,
-            )
-            .map(|node| node.node_id.clone())
-        } else {
-            self.focused_node
-                .clone()
-                .or_else(|| graph_nav::cycle(&self.graph_nodes, None, true))
-        };
-        if target != self.focused_node {
-            self.focus_graph_node(target.clone());
-        }
-        let state = node_modal::NodeModalState::new();
-        self.node_modal = target.and_then(|node_id| self.build_node_modal(node_id, state));
-        if self.node_modal.is_none() {
-            self.notice = Some(Notice::warn("no graph node to show"));
-        }
-    }
-
-    fn build_node_modal(
-        &mut self,
-        node_id: String,
-        state: node_modal::NodeModalState,
-    ) -> Option<NodeModal> {
-        let run_id = self.selected_run.clone()?;
-        let replay = self.replay;
-        let data = self.provider.data(&run_id)?;
-        let attempt = self
-            .inspected_attempt
-            .clone()
-            .filter(|_| self.list_view && self.focused_node.as_deref() == Some(node_id.as_str()));
-        let detail = node_detail(&data, &node_id, replay, attempt.as_deref());
-        let ids: Vec<&str> = data
-            .state
-            .steps
+    /// `+`/`-`: the next bigger or smaller box size.
+    fn resize_boxes(&mut self, bigger: bool) {
+        let fitted = self.fitted_style.as_ref().map(|fitted| fitted.style);
+        let current = self.node_style.or(fitted).unwrap_or(GraphNodeStyle::Small);
+        let index = GRAPH_STYLES
             .iter()
-            .map(|step| step.node_id.as_str())
-            .collect();
-        let walk = node_walk::entries(&ids);
-        let upper = replay.unwrap_or(data.step_total as i64 - 1) - data.step_start as i64;
-        // The attempt chosen with n/N, when there is one, names the title.
-        let chosen = attempt.as_deref().and_then(|id| {
-            data.state
-                .steps
-                .iter()
-                .position(|step| step.attempt_id == id)
-        });
-        let located = chosen
-            .or((upper >= 0).then_some(upper as usize))
-            .and_then(|upper| node_walk::locate(&walk, &node_id, upper));
-        let position = located.map_or((0, 0), |index| (index + 1, walk.len()));
-        let attempt = located.and_then(|index| node_walk::attempt_label(&walk[index]));
-        Some(NodeModal {
-            state,
-            node_id,
-            detail,
-            position,
-            attempt,
-        })
-    }
-
-    /// Executed steps oldest-first, and the replay cursor inside that list.
-    /// The cursor is `None` when it sits before the first step.
-    fn execution_walk(&mut self) -> Option<(Vec<node_walk::WalkEntry>, Option<usize>)> {
-        let run_id = self.selected_run.as_deref()?;
-        let data = self.provider.data(run_id)?;
-        let upper = self.replay.unwrap_or(data.step_total as i64 - 1) - data.step_start as i64;
-        let ids: Vec<&str> = data
-            .state
-            .steps
-            .iter()
-            .map(|step| step.node_id.as_str())
-            .collect();
-        let entries = node_walk::entries(&ids);
-        let upper = (upper >= 0).then_some(upper as usize);
-        Some((entries, upper))
-    }
-
-    /// Put the popup, the graph focus, and the replay cursor on one executed step.
-    fn show_executed_step(&mut self, step_index: usize) {
-        let Some(run_id) = self.selected_run.clone() else {
-            return;
-        };
-        let jump = {
-            let Some(data) = self.provider.data(&run_id) else {
-                return;
-            };
-            let Some(step) = data.state.steps.get(step_index) else {
-                return;
-            };
-            let temporal = data
-                .session_events
-                .iter()
-                .rposition(|event| {
-                    event.get("attemptId").and_then(Value::as_str) == Some(step.attempt_id.as_str())
-                })
-                .map(|index| data.session_event_start as i64 + index as i64);
-            Some((
-                step.node_id.clone(),
-                data.step_start as i64 + step_index as i64,
-                temporal,
-            ))
-        };
-        let Some((node_id, absolute, temporal)) = jump else {
-            return;
-        };
-        self.reveal_graph_node(&node_id);
-        self.follow = false;
-        self.playing = false;
-        self.focused_node = Some(node_id.clone());
-        self.temporal_replay = temporal;
-        if temporal.is_some() {
-            self.sync_step_to_temporal();
+            .position(|style| *style == current)
+            .unwrap_or(0);
+        let next = if bigger {
+            index.saturating_sub(1)
         } else {
-            self.replay = Some(absolute);
-        }
-        if let Some(modal) = self.node_modal.as_mut() {
-            modal.node_id = node_id;
-            modal.state.reset();
-        }
+            (index + 1).min(GRAPH_STYLES.len() - 1)
+        };
+        self.node_style = Some(GRAPH_STYLES[next]);
+        self.graph_panned = false;
     }
 
-    /// Rebuild the open popup's detail from current run data.
-    fn refresh_node_modal(&mut self) {
-        if let Some(modal) = self.node_modal.take() {
-            self.node_modal = self.build_node_modal(modal.node_id, modal.state);
-        }
-    }
-
-    fn handle_node_modal_key(&mut self, key: KeyEvent) {
-        if key.code == KeyCode::Char(' ') {
-            // Space stays play/pause everywhere, including over the popup.
-            self.apply_timeline_action(timeline::TimelineAction::TogglePlayback);
-            return;
-        }
-        let (width, visible_rows) = node_modal::body_size(self.frame_rect);
-        let Some(modal) = self.node_modal.as_mut() else {
-            return;
-        };
-        let total_rows = node_modal::lines(&modal.detail, width, &self.palette).len();
-        let forward = match modal.state.handle_key(key, visible_rows, total_rows) {
-            node_modal::ModalOutcome::Continue => return,
-            node_modal::ModalOutcome::Close => {
-                self.node_modal = None;
-                return;
-            }
-            node_modal::ModalOutcome::Prev => false,
-            node_modal::ModalOutcome::Next => true,
-        };
-        let Some((entries, upper)) = self.execution_walk() else {
-            return;
-        };
-        let current = self.node_modal.as_ref().and_then(|modal| {
-            upper.and_then(|upper| node_walk::locate(&entries, &modal.node_id, upper))
-        });
-        let Some(next) = node_walk::step(entries.len(), current, forward) else {
-            self.notice = Some(Notice::info(if forward {
-                "last step"
-            } else {
-                "first step"
-            }));
-            return;
-        };
-        let step_index = entries[next].step_index;
-        self.show_executed_step(step_index);
-        self.refresh_node_modal();
-    }
-
-    /// Enter on the run list: show the selected run on its own screen.
+    /// Run list: open the selected run on the run screen.
     fn open_selected_run(&mut self) {
         if self.selected_run.is_none() {
             return;
         }
         self.screen = Screen::Run;
-        self.focus = Focus::Graph;
+        self.reset_panels();
+        self.open_at_first_step = true;
     }
 
-    /// Esc on the run screen: back to the run list, the run still selected.
-    fn back_to_run_list(&mut self) {
-        self.screen = Screen::RunList;
+    /// A run opens on two panels, the stages focused, the whole graph fitted.
+    fn reset_panels(&mut self) {
+        self.focus = Panel::Stages;
+        self.maximized = false;
+        self.details_open = false;
+        self.details_from = Panel::Stages;
+        self.node_style = None;
+        self.graph_offset = (0, 0);
+        self.graph_panned = false;
+        self.stages_scroll = 0;
+        self.stages_panned = false;
+    }
+
+    /// One column: the graph is on screen only while it has focus.
+    fn stacked(&self) -> bool {
+        self.frame_rect.width < STACK_BELOW_WIDTH
+    }
+
+    /// Esc on the run screen: leave a maximized panel first, then the
+    /// details, then the run.
+    fn go_back(&mut self) {
+        if self.screen != Screen::Run {
+            return;
+        }
+        if self.maximized || (self.stacked() && self.focus == Panel::Graph) {
+            self.restore_panels();
+        } else if self.details_open {
+            self.close_details();
+        } else {
+            self.screen = Screen::Runs;
+            self.playing = false;
+        }
+    }
+
+    /// Enter: the selected stage's details, under the stage list. From a
+    /// maximized graph this goes back to the panels, so the details never
+    /// cover the graph.
+    fn open_details(&mut self) {
+        if !self.details_open {
+            self.details_open = true;
+            self.inspector_scroll = 0;
+        }
+        if self.focus != Panel::Details {
+            self.details_from = self.focus;
+            self.maximized = false;
+        }
+        self.focus = Panel::Details;
+    }
+
+    fn close_details(&mut self) {
+        self.details_open = false;
+        if self.focus == Panel::Details {
+            self.focus = self.details_from;
+            self.maximized = false;
+        }
+    }
+
+    fn restore_panels(&mut self) {
+        self.maximized = false;
+        if self.stacked() && self.focus == Panel::Graph {
+            self.focus = Panel::Stages;
+        }
+    }
+
+    /// `M`: the focused panel fills the screen, or goes back.
+    fn toggle_maximized(&mut self) {
+        if self.maximized {
+            self.restore_panels();
+        } else {
+            self.maximized = true;
+        }
+    }
+
+    /// Ctrl+1/2/3 and `z`: maximize that panel, or restore it.
+    fn toggle_panel(&mut self, panel: Panel) {
+        if self.maximized && self.focus == panel {
+            self.restore_panels();
+            return;
+        }
+        if panel == Panel::Details {
+            self.open_details();
+        }
+        self.focus = panel;
+        self.maximized = true;
+    }
+
+    /// Tab: the next panel. A maximized view shows that panel instead.
+    fn cycle_focus(&mut self, forward: bool) {
+        let panels: &[Panel] = if self.details_open {
+            &[Panel::Stages, Panel::Details, Panel::Graph]
+        } else {
+            &[Panel::Stages, Panel::Graph]
+        };
+        let index = panels
+            .iter()
+            .position(|panel| *panel == self.focus)
+            .unwrap_or(0);
+        let step = if forward { 1 } else { panels.len() - 1 };
+        let next = panels[(index + step) % panels.len()];
+        if next == Panel::Details {
+            self.details_from = Panel::Stages;
+        }
+        self.focus = next;
+    }
+
+    /// Lines in half the details content, for Ctrl-d / Ctrl-u.
+    fn details_half_page(&self) -> usize {
+        (self.inspector_rect.height.saturating_sub(4) / 2).max(1) as usize
     }
 
     fn select_run_id(&mut self, run_id: String) {
@@ -1773,36 +1675,16 @@ impl App {
         self.playing = false;
         self.inspector_scroll = 0;
         self.inspector_scrolls = [0; 4];
-        self.inspector_expanded = false;
         self.trace_selected = 0;
         self.trace_payload_expanded = false;
         self.conversation_follow = true;
         self.conversation_selected = 0;
         self.conversation_payload_expanded = false;
-        self.graph_offset = (0, 0);
         self.follow = true;
         self.focused_node = None;
-        self.node_modal = None;
-    }
-
-    fn resize_sidebar(&mut self, divider_column: u16) {
-        self.sidebar_width = sidebar_width_for_drag(self.frame_rect, divider_column);
-        self.sidebar_collapsed = false;
-        self.sidebar_explicit = true;
-    }
-
-    fn resize_inspector(&mut self, divider_row: u16) {
-        self.inspector_height = Some(inspector_height_for_drag(self.main_rect, divider_row));
-    }
-
-    fn persist_layout(&mut self) {
-        if let Err(error) = theme::save_layout(
-            &self.theme_config_path,
-            self.sidebar_width,
-            self.inspector_height,
-        ) {
-            self.theme_diagnostic = Some(sanitize_text(&format!("layout not saved: {error}")));
-        }
+        self.inspected_attempt = None;
+        self.artifacts_requested = None;
+        self.reset_panels();
     }
 
     fn open_theme_picker(&mut self) {
@@ -1892,10 +1774,6 @@ fn handle_key(app: &mut App, summaries: &[RunSummary], key: KeyEvent) {
         }
         return;
     }
-    if app.node_modal.is_some() {
-        app.handle_node_modal_key(key);
-        return;
-    }
     if let Some(picker) = app.trace_picker.as_mut() {
         match picker.handle_key(key) {
             trace_picker::PickerOutcome::Pick(trace_id) => {
@@ -1917,9 +1795,9 @@ fn handle_key(app: &mut App, summaries: &[RunSummary], key: KeyEvent) {
         match app.node_search.handle_key(key) {
             run_filter::FilterOutcome::Ignored => {}
             run_filter::FilterOutcome::Edited => {
-                let rows = app.graph_list_rows();
+                let rows = app.stage_rows();
                 let target = graph_list::find(&rows, &app.node_search.text);
-                app.select_list_node(target);
+                app.select_stage(target);
                 return;
             }
             run_filter::FilterOutcome::Kept | run_filter::FilterOutcome::Cleared => {
@@ -1938,55 +1816,76 @@ fn handle_key(app: &mut App, summaries: &[RunSummary], key: KeyEvent) {
             }
         }
     }
-    if app.screen == Screen::RunList {
-        handle_run_list_key(app, summaries, key);
-        return;
-    }
-    if let Some(action) = pane_zoom::classify_zoom_key(key, app.pane_layout.zoom) {
-        app.pane_layout.apply_action(action, app.focus.pane_id());
-        app.focus = app.focus.in_zoom(app.pane_layout.zoom);
-        return;
-    }
     match key.code {
         KeyCode::Char('q') => app.quit = true,
-        // Nothing above consumed Esc: no popup, help, zoom, prompt or picker.
-        KeyCode::Esc => app.back_to_run_list(),
         KeyCode::Char(',') => app.open_theme_picker(),
         KeyCode::Char('?') => app.help = Some(help::HelpState::new()),
-        KeyCode::Char('/')
-            if app.list_view && app.focus.in_zoom(app.pane_layout.zoom) == Focus::Graph =>
-        {
-            app.node_search.open();
-        }
-        KeyCode::Char('/') if app.show_sidebar => {
-            if app.focus.in_zoom(app.pane_layout.zoom) != Focus::Runs {
-                app.pane_layout.zoom = pane_zoom::ZoomMode::Split;
-            }
-            app.run_filter.open();
-            app.focus = Focus::Runs;
-        }
-        KeyCode::Char('a') if app.show_sidebar => {
-            app.run_filter.toggle_active();
-            app.reconcile_filtered_selection(summaries);
-        }
         KeyCode::Char('p') => app.toggle_selected_run(summaries),
         KeyCode::Char('x') => app.begin_cancel(summaries),
         KeyCode::Char('o') => app.open_traces(),
         KeyCode::Char('e') => app.edit_source(),
         KeyCode::Char('y') => app.copy_run_id(),
-        KeyCode::Char('b') if app.show_sidebar => {
-            app.sidebar_collapsed = !app.sidebar_collapsed;
-            app.sidebar_explicit = true;
+        _ => match app.screen {
+            Screen::Runs => handle_runs_key(app, summaries, key),
+            Screen::Run => handle_run_key(app, key),
+        },
+    }
+}
+
+/// Keys on the run list screen.
+fn handle_runs_key(app: &mut App, summaries: &[RunSummary], key: KeyEvent) {
+    let shown = run_filter::visible(summaries, &app.run_filter).len() as i64;
+    match key.code {
+        KeyCode::Up | KeyCode::Char('k') => app.select_run(summaries, -1),
+        KeyCode::Down | KeyCode::Char('j') => app.select_run(summaries, 1),
+        KeyCode::PageUp => app.select_run(summaries, -10),
+        KeyCode::PageDown => app.select_run(summaries, 10),
+        KeyCode::Home | KeyCode::Char('g') => app.select_run(summaries, -shown),
+        KeyCode::End | KeyCode::Char('G') => app.select_run(summaries, shown),
+        KeyCode::Enter | KeyCode::Right | KeyCode::Char('l') => app.open_selected_run(),
+        KeyCode::Char('/') => app.run_filter.open(),
+        KeyCode::Char('a') => {
+            app.run_filter.toggle_active();
+            app.reconcile_filtered_selection(summaries);
         }
-        KeyCode::Tab | KeyCode::BackTab => {
-            let reverse =
-                key.code == KeyCode::BackTab || key.modifiers.contains(KeyModifiers::SHIFT);
-            app.focus = app
-                .focus
-                .cycle(reverse, app.show_sidebar, app.pane_layout.zoom);
+        _ => {}
+    }
+}
+
+/// Keys on the run screen: panels, replay and tabs everywhere, then the keys
+/// of the focused panel.
+fn handle_run_key(app: &mut App, key: KeyEvent) {
+    if key.modifiers.contains(KeyModifiers::CONTROL) {
+        match key.code {
+            KeyCode::Char('1') => app.toggle_panel(Panel::Stages),
+            KeyCode::Char('2') => app.toggle_panel(Panel::Graph),
+            KeyCode::Char('3') => app.toggle_panel(Panel::Details),
+            KeyCode::Char('d') if app.focus == Panel::Details => {
+                app.inspector_scroll += app.details_half_page();
+            }
+            KeyCode::Char('u') if app.focus == Panel::Details => {
+                app.inspector_scroll = app.inspector_scroll.saturating_sub(app.details_half_page());
+            }
+            _ => {}
         }
-        KeyCode::Enter if app.focus != Focus::Inspector => app.open_node_modal(),
-        // Replay transport (global).
+        return;
+    }
+    match key.code {
+        KeyCode::Esc => app.go_back(),
+        KeyCode::Tab => app.cycle_focus(true),
+        KeyCode::BackTab => app.cycle_focus(false),
+        KeyCode::Char('m' | 'M') => app.toggle_maximized(),
+        KeyCode::Char('z') => app.toggle_panel(Panel::Graph),
+        KeyCode::Char('+' | '=') => app.resize_boxes(true),
+        KeyCode::Char('-') => app.resize_boxes(false),
+        KeyCode::Char('0') => {
+            app.node_style = None;
+            app.graph_panned = false;
+        }
+        KeyCode::Char('n') => app.walk_steps(true),
+        KeyCode::Char('N') => app.walk_steps(false),
+        KeyCode::Char('/') => app.node_search.open(),
+        KeyCode::Char('r') => app.replay_to_selected(),
         KeyCode::Char('[') => app.step_back(),
         KeyCode::Char(']') => app.step_forward(),
         KeyCode::Char('(') => app.event_back(),
@@ -1996,205 +1895,120 @@ fn handle_key(app: &mut App, summaries: &[RunSummary], key: KeyEvent) {
         KeyCode::Char(' ') => app.apply_timeline_action(timeline::TimelineAction::TogglePlayback),
         KeyCode::Home | KeyCode::Char('g') => app.move_to_start(),
         KeyCode::End | KeyCode::Char('G') | KeyCode::Char('L') => app.rejoin_live(),
-        KeyCode::Char('z') | KeyCode::Char('+') | KeyCode::Char('-') => {
-            // List → boxed canvas → compact canvas → list.
-            if app.list_view {
-                app.list_view = false;
-                app.node_style = GraphNodeStyle::Box;
-            } else if app.node_style == GraphNodeStyle::Box {
-                app.node_style = GraphNodeStyle::Line;
-            } else {
-                app.list_view = true;
-            }
-            app.graph_offset = (0, 0);
-        }
         KeyCode::Char('f') => app.follow = !app.follow,
-        KeyCode::Char('t') => app.select_inspector_tab(app.tab.next()),
-        KeyCode::Char('1') => app.select_inspector_tab(InspectorTab::Steps),
-        KeyCode::Char('2') => app.select_inspector_tab(InspectorTab::Trace),
-        KeyCode::Char('3') => app.select_inspector_tab(InspectorTab::Conversation),
-        KeyCode::Char('4') => app.select_inspector_tab(InspectorTab::Info),
+        KeyCode::Char('t') => open_tab(app, app.tab.next()),
+        KeyCode::Char('1') => open_tab(app, InspectorTab::Details),
+        KeyCode::Char('2') => open_tab(app, InspectorTab::Trace),
+        KeyCode::Char('3') => open_tab(app, InspectorTab::Conversation),
+        KeyCode::Char('4') => open_tab(app, InspectorTab::Info),
         _ => match app.focus {
-            Focus::Runs => match key.code {
-                KeyCode::Up | KeyCode::Char('k') => app.select_run(summaries, -1),
-                KeyCode::Down | KeyCode::Char('j') => app.select_run(summaries, 1),
-                _ => {}
-            },
-            Focus::Graph if app.list_view => {
-                let rows = app.graph_list_rows();
-                let current = app.focused_node.as_deref();
-                let target = match key.code {
-                    KeyCode::Up | KeyCode::Char('k') => graph_list::step(&rows, current, false),
-                    KeyCode::Down | KeyCode::Char('j') => graph_list::step(&rows, current, true),
-                    KeyCode::Left | KeyCode::Char('h') => graph_list::upstream(&rows, current),
-                    KeyCode::Right | KeyCode::Char('l') => graph_list::downstream(&rows, current),
-                    KeyCode::PageUp => graph_list::step_by(&rows, current, -10),
-                    KeyCode::PageDown => graph_list::step_by(&rows, current, 10),
-                    _ => None,
-                };
-                match key.code {
-                    _ if target.is_some() => app.select_list_node(target),
-                    KeyCode::Char('n') | KeyCode::Char('N') => {
-                        app.cycle_attempt(key.code == KeyCode::Char('n'))
-                    }
-                    KeyCode::Char('r') => app.replay_to_selected(),
-                    KeyCode::Char('0') => {
-                        app.graph_offset = (0, 0);
-                        app.follow = true;
-                    }
-                    _ => {}
-                }
-            }
-            Focus::Graph => {
-                let (x, y) = app.graph_offset;
-                let shift = key.modifiers.contains(KeyModifiers::SHIFT);
-                let direction = match key.code {
-                    KeyCode::Up | KeyCode::Char('k') => Some(graph_nav::Direction::Up),
-                    KeyCode::Down | KeyCode::Char('j') => Some(graph_nav::Direction::Down),
-                    KeyCode::Left | KeyCode::Char('h') => Some(graph_nav::Direction::Left),
-                    KeyCode::Right | KeyCode::Char('l') => Some(graph_nav::Direction::Right),
-                    _ => None,
-                };
-                match key.code {
-                    KeyCode::Up if shift => {
-                        app.graph_offset = (x, y - 2);
-                        app.follow = false;
-                    }
-                    KeyCode::Down if shift => {
-                        app.graph_offset = (x, y + 2);
-                        app.follow = false;
-                    }
-                    KeyCode::Left if shift => {
-                        app.graph_offset = (x - 4, y);
-                        app.follow = false;
-                    }
-                    KeyCode::Right if shift => {
-                        app.graph_offset = (x + 4, y);
-                        app.follow = false;
-                    }
-                    _ if direction.is_some() => {
-                        let next = direction.and_then(|direction| {
-                            graph_nav::directional_target(
-                                &app.graph_nodes,
-                                app.focused_node.as_deref(),
-                                direction,
-                                app.graph_offset,
-                                app.graph_viewport(),
-                            )
-                            .map(|node| node.node_id.clone())
-                        });
-                        app.focus_graph_node(next);
-                    }
-                    KeyCode::Char('n') | KeyCode::Char('N') => {
-                        let forward = key.code == KeyCode::Char('n');
-                        let next = graph_nav::cycle(
-                            &app.graph_nodes,
-                            app.focused_node.as_deref(),
-                            forward,
-                        );
-                        app.focus_graph_node(next);
-                    }
-                    KeyCode::Char('0') => {
-                        app.graph_offset = (0, 0);
-                        app.follow = true;
-                    }
-                    _ => {}
-                }
-            }
-            Focus::Inspector => match key.code {
-                KeyCode::Up | KeyCode::Char('k') => match app.tab {
-                    InspectorTab::Steps => app.step_back(),
-                    InspectorTab::Trace => {
-                        app.trace_selected = app.trace_selected.saturating_sub(1);
-                        app.trace_payload_expanded = false;
-                    }
-                    InspectorTab::Conversation => {
-                        app.conversation_selected = app.conversation_selected.saturating_sub(1);
-                        app.conversation_payload_expanded = false;
-                        app.conversation_follow = false;
-                    }
-                    InspectorTab::Info => {
-                        app.inspector_scroll = app.inspector_scroll.saturating_sub(1)
-                    }
-                },
-                KeyCode::Down | KeyCode::Char('j') => match app.tab {
-                    InspectorTab::Steps => app.step_forward(),
-                    InspectorTab::Trace => {
-                        app.trace_selected = app.trace_selected.saturating_add(1);
-                        app.trace_payload_expanded = false;
-                    }
-                    InspectorTab::Conversation => {
-                        app.conversation_selected = app.conversation_selected.saturating_add(1);
-                        app.conversation_payload_expanded = false;
-                        app.conversation_follow = false;
-                    }
-                    InspectorTab::Info => app.inspector_scroll += 1,
-                },
-                KeyCode::Enter => match app.tab {
-                    InspectorTab::Steps => {
-                        app.inspector_expanded = !app.inspector_expanded;
-                        if app.inspector_expanded {
-                            app.request_selected_artifacts();
-                        }
-                    }
-                    InspectorTab::Trace => app.trace_payload_expanded = !app.trace_payload_expanded,
-                    InspectorTab::Conversation => {
-                        app.conversation_payload_expanded = !app.conversation_payload_expanded;
-                        if app.conversation_payload_expanded {
-                            app.request_conversation_artifacts();
-                        }
-                    }
-                    InspectorTab::Info => {}
-                },
-                KeyCode::Char('v') if app.tab == InspectorTab::Trace => {
-                    app.trace_scope = app.trace_scope.next();
-                    app.trace_selected = 0;
-                    app.trace_payload_expanded = false;
-                    app.inspector_scroll = 0;
-                }
-                KeyCode::Char('<') if app.tab == InspectorTab::Info => app.page_info(-1),
-                KeyCode::Char('>') if app.tab == InspectorTab::Info => app.page_info(1),
-                KeyCode::PageUp => app.inspector_scroll = app.inspector_scroll.saturating_sub(10),
-                KeyCode::PageDown => app.inspector_scroll += 10,
-                _ => {}
-            },
+            Panel::Stages => handle_stages_key(app, key),
+            Panel::Graph => handle_graph_key(app, key),
+            Panel::Details => handle_details_key(app, key),
         },
     }
 }
 
-/// Keys on the run list screen.
-fn handle_run_list_key(app: &mut App, summaries: &[RunSummary], key: KeyEvent) {
-    match key.code {
-        KeyCode::Char('q') => app.quit = true,
-        KeyCode::Char(',') => app.open_theme_picker(),
-        KeyCode::Char('?') => app.help = Some(help::HelpState::new()),
-        KeyCode::Char('/') => app.run_filter.open(),
-        KeyCode::Char('a') => {
-            app.run_filter.toggle_active();
-            app.reconcile_filtered_selection(summaries);
-        }
-        KeyCode::Up | KeyCode::Char('k') => app.select_run(summaries, -1),
-        KeyCode::Down | KeyCode::Char('j') => app.select_run(summaries, 1),
-        KeyCode::Enter => app.open_selected_run(),
-        _ => {}
+/// A tab key shows its tab, so it opens the details when they are closed.
+fn open_tab(app: &mut App, tab: InspectorTab) {
+    if !app.details_open {
+        app.open_details();
     }
+    app.select_inspector_tab(tab);
 }
 
-/// Mouse on the run list screen: a click selects a run, the wheel moves the
-/// selection.
-fn handle_run_list_mouse(app: &mut App, summaries: &[RunSummary], mouse: MouseEvent) {
-    match mouse.kind {
-        MouseEventKind::ScrollUp => app.select_run(summaries, -1),
-        MouseEventKind::ScrollDown => app.select_run(summaries, 1),
-        MouseEventKind::Down(MouseButton::Left) => {
-            let runs = run_filter::visible(summaries, &app.run_filter);
-            if let Some(run) =
-                run_list::row_at(app.runs_rect, app.runs_scroll, runs.len(), mouse.row)
-                    .and_then(|index| runs.get(index))
-            {
-                app.select_run_id(run.run_id.clone());
+fn handle_stages_key(app: &mut App, key: KeyEvent) {
+    let rows = app.stage_rows();
+    let current = app.focused_node.as_deref();
+    let target = match key.code {
+        KeyCode::Up | KeyCode::Char('k') => graph_list::step(&rows, current, false),
+        KeyCode::Down | KeyCode::Char('j') => graph_list::step(&rows, current, true),
+        KeyCode::PageUp => graph_list::step_by(&rows, current, -10),
+        KeyCode::PageDown => graph_list::step_by(&rows, current, 10),
+        KeyCode::Left | KeyCode::Char('h') => return app.walk_steps(false),
+        KeyCode::Right | KeyCode::Char('l') => return app.walk_steps(true),
+        KeyCode::Enter => return app.open_details(),
+        _ => None,
+    };
+    app.select_stage(target);
+}
+
+/// The graph: arrows and `hjkl` go to the nearest box that way.
+fn handle_graph_key(app: &mut App, key: KeyEvent) {
+    let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+    let direction = match key.code {
+        KeyCode::Up if shift => return app.pan_graph(0, -2),
+        KeyCode::Down if shift => return app.pan_graph(0, 2),
+        KeyCode::Left if shift => return app.pan_graph(-4, 0),
+        KeyCode::Right if shift => return app.pan_graph(4, 0),
+        KeyCode::Up | KeyCode::Char('k') => graph_nav::Direction::Up,
+        KeyCode::Down | KeyCode::Char('j') => graph_nav::Direction::Down,
+        KeyCode::Left | KeyCode::Char('h') => graph_nav::Direction::Left,
+        KeyCode::Right | KeyCode::Char('l') => graph_nav::Direction::Right,
+        KeyCode::Enter => return app.open_details(),
+        _ => return,
+    };
+    let next = graph_nav::directional_target(
+        &app.graph_nodes,
+        app.focused_node.as_deref(),
+        direction,
+        app.graph_offset,
+        app.graph_viewport(),
+    )
+    .map(|node| node.node_id.clone());
+    app.select_stage(next);
+}
+
+fn handle_details_key(app: &mut App, key: KeyEvent) {
+    match key.code {
+        KeyCode::Left | KeyCode::Char('h') => app.walk_steps(false),
+        KeyCode::Right | KeyCode::Char('l') => app.walk_steps(true),
+        KeyCode::Up | KeyCode::Char('k') => match app.tab {
+            InspectorTab::Trace => {
+                app.trace_selected = app.trace_selected.saturating_sub(1);
+                app.trace_payload_expanded = false;
             }
+            InspectorTab::Conversation => {
+                app.conversation_selected = app.conversation_selected.saturating_sub(1);
+                app.conversation_payload_expanded = false;
+                app.conversation_follow = false;
+            }
+            InspectorTab::Details | InspectorTab::Info => {
+                app.inspector_scroll = app.inspector_scroll.saturating_sub(1)
+            }
+        },
+        KeyCode::Down | KeyCode::Char('j') => match app.tab {
+            InspectorTab::Trace => {
+                app.trace_selected = app.trace_selected.saturating_add(1);
+                app.trace_payload_expanded = false;
+            }
+            InspectorTab::Conversation => {
+                app.conversation_selected = app.conversation_selected.saturating_add(1);
+                app.conversation_payload_expanded = false;
+                app.conversation_follow = false;
+            }
+            InspectorTab::Details | InspectorTab::Info => app.inspector_scroll += 1,
+        },
+        KeyCode::Enter => match app.tab {
+            InspectorTab::Details | InspectorTab::Info => app.close_details(),
+            InspectorTab::Trace => app.trace_payload_expanded = !app.trace_payload_expanded,
+            InspectorTab::Conversation => {
+                app.conversation_payload_expanded = !app.conversation_payload_expanded;
+                if app.conversation_payload_expanded {
+                    app.request_conversation_artifacts();
+                }
+            }
+        },
+        KeyCode::Char('v') if app.tab == InspectorTab::Trace => {
+            app.trace_scope = app.trace_scope.next();
+            app.trace_selected = 0;
+            app.trace_payload_expanded = false;
+            app.inspector_scroll = 0;
         }
+        KeyCode::Char('<') if app.tab == InspectorTab::Info => app.page_info(-1),
+        KeyCode::Char('>') if app.tab == InspectorTab::Info => app.page_info(1),
+        KeyCode::PageUp => app.inspector_scroll = app.inspector_scroll.saturating_sub(10),
+        KeyCode::PageDown => app.inspector_scroll += 10,
         _ => {}
     }
 }
@@ -2203,14 +2017,14 @@ fn contains(rect: Rect, x: u16, y: u16) -> bool {
     x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height
 }
 
-fn inspector_tab_label(tab: InspectorTab, available_width: u16, list_view: bool) -> String {
+fn inspector_tab_label(tab: InspectorTab, available_width: u16) -> String {
     if available_width >= 48 {
-        controls::button_label(tab.symbol(), tab.title_in(list_view))
+        controls::button_label(tab.symbol(), tab.title())
     } else if available_width >= 39 {
         let title = if tab == InspectorTab::Conversation {
             "Chat"
         } else {
-            tab.title_in(list_view)
+            tab.title()
         };
         controls::button_label(tab.symbol(), title)
     } else {
@@ -2218,12 +2032,12 @@ fn inspector_tab_label(tab: InspectorTab, available_width: u16, list_view: bool)
     }
 }
 
-fn inspector_tab_layout(area: Rect, list_view: bool) -> Vec<InspectorTabHit> {
+fn inspector_tab_layout(area: Rect) -> Vec<InspectorTabHit> {
     let mut hits = Vec::with_capacity(InspectorTab::ALL.len());
     let mut x = area.x;
     let right = area.right();
     for tab in InspectorTab::ALL {
-        let label = inspector_tab_label(tab, area.width, list_view);
+        let label = inspector_tab_label(tab, area.width);
         let width = label.chars().count() as u16;
         if width == 0 || x.saturating_add(width) > right {
             break;
@@ -2241,16 +2055,15 @@ fn render_inspector_tabs(
     frame: &mut Frame,
     area: Rect,
     selected: InspectorTab,
-    list_view: bool,
     palette: &Palette,
 ) -> Vec<InspectorTabHit> {
     frame.render_widget(
         Paragraph::new("").style(Style::default().bg(palette.panel_bg)),
         area,
     );
-    let hits = inspector_tab_layout(area, list_view);
+    let hits = inspector_tab_layout(area);
     for hit in &hits {
-        let label = inspector_tab_label(hit.tab, area.width, list_view);
+        let label = inspector_tab_label(hit.tab, area.width);
         frame.render_widget(
             Paragraph::new(label).style(controls::button_style(palette, hit.tab == selected)),
             hit.rect,
@@ -2259,52 +2072,47 @@ fn render_inspector_tabs(
     hits
 }
 
-fn sidebar_width_for_drag(frame: Rect, divider_column: u16) -> u16 {
-    let requested = divider_column.saturating_sub(frame.x).saturating_add(1);
-    let max_width = frame.width.saturating_sub(MIN_MAIN_WIDTH);
-    requested.clamp(MIN_SIDEBAR_WIDTH, max_width.max(MIN_SIDEBAR_WIDTH))
-}
-
-fn inspector_height_for_drag(main: Rect, divider_row: u16) -> u16 {
-    let requested = main.bottom().saturating_sub(divider_row);
-    let max_height = main.height.saturating_sub(MIN_GRAPH_HEIGHT);
-    requested.clamp(MIN_INSPECTOR_HEIGHT.min(max_height), max_height)
-}
-
-fn resolved_inspector_height(total: u16, requested: Option<u16>) -> u16 {
-    let available = total.saturating_sub(MIN_GRAPH_HEIGHT);
-    if available == 0 {
-        return 0;
-    }
-    let default = total.saturating_mul(40) / 100;
-    requested
-        .unwrap_or(default)
-        .clamp(MIN_INSPECTOR_HEIGHT.min(available), available)
-}
-
+/// One camera axis. Content that fits is centred and never moves; larger
+/// content scrolls between its edges and never shows empty space past them.
 fn clamp_camera_axis(origin: i64, content: usize, viewport: usize) -> i64 {
     if viewport == 0 {
         return 0;
     }
-    let half = viewport as i64 / 2;
-    origin.clamp(-half, content as i64 - half)
+    if content <= viewport {
+        return -((viewport - content) as i64 / 2);
+    }
+    origin.clamp(0, (content - viewport) as i64)
 }
 
+/// Cells of context kept around the selected box when the graph must move.
+const CAMERA_MARGIN: (i64, i64) = (8, 4);
+
+/// The graph moves only when the selected box would leave the panel, and then
+/// only as far as needed. `selected` is `None` after a manual pan.
 fn graph_camera(
     rendered: Option<&RenderedGraph>,
     mut offset: (i64, i64),
     viewport: (usize, usize),
-    follow: bool,
-    followed_node_id: Option<&str>,
+    selected: Option<&str>,
 ) -> (i64, i64) {
     let Some(graph) = rendered.filter(|_| viewport.0 > 0 && viewport.1 > 0) else {
         return offset;
     };
     let content = graph.canvas.size();
-    if follow {
-        let node = followed_node_id
-            .and_then(|id| graph.node_bounds.iter().find(|node| node.node_id == id));
-        offset = centered_camera(node, content, viewport);
+    let node = selected.and_then(|id| graph.node_bounds.iter().find(|node| node.node_id == id));
+    if let Some(node) = node {
+        let room =
+            |view: usize, size: i64, margin: i64| margin.min((view as i64 - size) / 2).max(0);
+        let x = room(viewport.0, node.width, CAMERA_MARGIN.0);
+        let y = room(viewport.1, node.height, CAMERA_MARGIN.1);
+        let framed = NodeBounds {
+            node_id: node.node_id.clone(),
+            x: node.x - x,
+            y: node.y - y,
+            width: node.width + 2 * x,
+            height: node.height + 2 * y,
+        };
+        offset = graph_nav::reveal_offset(&framed, offset, viewport);
     }
     (
         clamp_camera_axis(offset.0, content.0, viewport.0),
@@ -2312,34 +2120,29 @@ fn graph_camera(
     )
 }
 
-fn centered_camera(
-    node: Option<&NodeBounds>,
-    content: (usize, usize),
-    viewport: (usize, usize),
-) -> (i64, i64) {
-    let (center_x, center_y) = node
-        .map_or((content.0 as i64 / 2, content.1 as i64 / 2), |bounds| {
-            (bounds.x + bounds.width / 2, bounds.y + bounds.height / 2)
-        });
+/// The cells inside a bordered panel.
+fn viewport_of(rect: Rect) -> (usize, usize) {
     (
-        center_x - viewport.0 as i64 / 2,
-        center_y - viewport.1 as i64 / 2,
+        rect.width.saturating_sub(2) as usize,
+        rect.height.saturating_sub(2) as usize,
     )
 }
 
-fn on_sidebar_divider(app: &App, column: u16, row: u16) -> bool {
-    app.show_sidebar
-        && app.runs_rect.width > 0
-        && column == app.runs_rect.x + app.runs_rect.width - 1
-        && row >= app.runs_rect.y
-        && row < app.runs_rect.y + app.runs_rect.height
-}
-
-fn on_inspector_divider(app: &App, column: u16, row: u16) -> bool {
-    let on_boundary = row == app.inspector_rect.y
-        || (app.graph_rect.height > 0
-            && row == app.graph_rect.y + app.graph_rect.height.saturating_sub(1));
-    on_boundary && column >= app.main_rect.x && column < app.main_rect.x + app.main_rect.width
+/// The node drawn at a mouse position inside a bordered, scrolled panel.
+fn node_at(
+    nodes: &[NodeBounds],
+    rect: Rect,
+    offset: (i64, i64),
+    mouse: &MouseEvent,
+) -> Option<String> {
+    let x = i64::from(mouse.column.saturating_sub(rect.x + 1)) + offset.0;
+    let y = i64::from(mouse.row.saturating_sub(rect.y + 1)) + offset.1;
+    nodes
+        .iter()
+        .find(|node| {
+            x >= node.x && x < node.x + node.width && y >= node.y && y < node.y + node.height
+        })
+        .map(|node| node.node_id.clone())
 }
 
 fn handle_mouse(app: &mut App, summaries: &[RunSummary], mouse: MouseEvent) {
@@ -2350,8 +2153,8 @@ fn handle_mouse(app: &mut App, summaries: &[RunSummary], mouse: MouseEvent) {
     if app.help.is_some() || app.trace_picker.is_some() || app.cancel_confirm.is_some() {
         return;
     }
-    if app.screen == Screen::RunList {
-        handle_run_list_mouse(app, summaries, mouse);
+    if app.screen == Screen::Runs {
+        handle_runs_mouse(app, summaries, mouse);
         return;
     }
     if app.dragging.is_none()
@@ -2399,7 +2202,7 @@ fn handle_mouse(app: &mut App, summaries: &[RunSummary], mouse: MouseEvent) {
             .find(|hit| contains(hit.rect, mouse.column, mouse.row))
             .map(|hit| hit.tab)
         {
-            app.focus = Focus::Inspector;
+            app.focus = Panel::Details;
             app.select_inspector_tab(tab);
             return;
         }
@@ -2411,12 +2214,11 @@ fn handle_mouse(app: &mut App, summaries: &[RunSummary], mouse: MouseEvent) {
             } else {
                 3
             };
-            if contains(app.graph_rect, mouse.column, mouse.row) {
-                let (x, y) = app.graph_offset;
-                app.graph_offset = (x, y + delta);
-                app.follow = false;
-            } else if contains(app.runs_rect, mouse.column, mouse.row) {
-                app.select_run(summaries, delta.signum());
+            if contains(app.stages_rect, mouse.column, mouse.row) {
+                app.stages_scroll += delta;
+                app.stages_panned = true;
+            } else if contains(app.graph_rect, mouse.column, mouse.row) {
+                app.pan_graph(0, delta);
             } else if contains(app.inspector_rect, mouse.column, mouse.row) {
                 app.inspector_scroll = (app.inspector_scroll as i64 + delta).max(0) as usize;
                 if app.tab == InspectorTab::Conversation {
@@ -2425,88 +2227,70 @@ fn handle_mouse(app: &mut App, summaries: &[RunSummary], mouse: MouseEvent) {
             }
         }
         MouseEventKind::Down(MouseButton::Left) => {
-            if on_sidebar_divider(app, mouse.column, mouse.row) {
-                app.dragging = Some(DragTarget::Sidebar);
-                app.resize_sidebar(mouse.column);
-            } else if on_inspector_divider(app, mouse.column, mouse.row) {
-                app.dragging = Some(DragTarget::Inspector);
-                app.resize_inspector(mouse.row);
+            if contains(app.stages_rect, mouse.column, mouse.row) {
+                app.focus = Panel::Stages;
+                let offset = (0, app.stages_scroll);
+                let node_id = node_at(&app.stage_bounds, app.stages_rect, offset, &mouse);
+                app.select_stage(node_id);
             } else if contains(app.graph_rect, mouse.column, mouse.row) {
-                app.focus = Focus::Graph;
-                app.dragging = Some(DragTarget::Graph {
+                app.focus = Panel::Graph;
+                app.dragging = Some(GraphDrag {
                     start_x: mouse.column,
                     start_y: mouse.row,
                     origin_x: app.graph_offset.0,
                     origin_y: app.graph_offset.1,
                 });
-            } else if contains(app.runs_rect, mouse.column, mouse.row) {
-                app.focus = Focus::Runs;
-                // Row 0 of the pane is the border/title.
-                let row = mouse.row.saturating_sub(app.runs_rect.y + 1) as usize;
-                let index = app.runs_scroll + row;
-                let runs = run_filter::visible(summaries, &app.run_filter);
-                if let Some(run) = runs.get(index) {
-                    app.select_run_id(run.run_id.clone());
-                }
             } else if contains(app.inspector_rect, mouse.column, mouse.row) {
-                app.focus = Focus::Inspector;
+                app.focus = Panel::Details;
             }
         }
-        MouseEventKind::Drag(MouseButton::Left) => match app.dragging {
-            Some(DragTarget::Graph {
-                start_x,
-                start_y,
-                origin_x,
-                origin_y,
-            }) => {
-                let dx = start_x as i64 - mouse.column as i64;
-                let dy = start_y as i64 - mouse.row as i64;
-                app.graph_offset = (origin_x + dx, origin_y + dy);
+        MouseEventKind::Drag(MouseButton::Left) => {
+            if let Some(drag) = app.dragging {
+                let dx = drag.start_x as i64 - mouse.column as i64;
+                let dy = drag.start_y as i64 - mouse.row as i64;
+                app.graph_offset = (drag.origin_x + dx, drag.origin_y + dy);
+                app.graph_panned = true;
                 app.follow = false;
             }
-            Some(DragTarget::Sidebar) => app.resize_sidebar(mouse.column),
-            Some(DragTarget::Inspector) => app.resize_inspector(mouse.row),
-            None => {}
-        },
-        MouseEventKind::Up(MouseButton::Left) => match app.dragging.take() {
-            Some(DragTarget::Graph {
-                start_x, start_y, ..
-            }) => {
-                let moved = start_x.abs_diff(mouse.column) + start_y.abs_diff(mouse.row);
-                if moved <= 1 && contains(app.graph_rect, mouse.column, mouse.row) {
-                    let canvas_x = i64::from(
-                        mouse
-                            .column
-                            .saturating_sub(app.graph_rect.x.saturating_add(1)),
-                    ) + app.graph_offset.0;
-                    let canvas_y =
-                        i64::from(mouse.row.saturating_sub(app.graph_rect.y.saturating_add(1)))
-                            + app.graph_offset.1;
-                    let node_id = app
-                        .graph_nodes
-                        .iter()
-                        .find(|node| {
-                            canvas_x >= node.x
-                                && canvas_x < node.x + node.width
-                                && canvas_y >= node.y
-                                && canvas_y < node.y + node.height
-                        })
-                        .map(|node| node.node_id.clone());
-                    if let Some(node_id) = node_id {
-                        if app.list_view {
-                            // Same as j/k: select without moving replay.
-                            app.select_list_node(Some(node_id));
-                        } else {
-                            app.select_graph_node(&node_id, false);
-                            app.follow = false;
-                            app.focused_node = Some(node_id);
-                        }
-                    }
-                }
+        }
+        MouseEventKind::Up(MouseButton::Left) => {
+            let Some(drag) = app.dragging.take() else {
+                return;
+            };
+            let moved = drag.start_x.abs_diff(mouse.column) + drag.start_y.abs_diff(mouse.row);
+            if moved > 1 || !contains(app.graph_rect, mouse.column, mouse.row) {
+                return;
             }
-            Some(DragTarget::Sidebar | DragTarget::Inspector) => app.persist_layout(),
-            None => {}
-        },
+            let node_id = node_at(&app.graph_nodes, app.graph_rect, app.graph_offset, &mouse);
+            // Same as the keys: select without moving replay.
+            app.select_stage(node_id);
+        }
+        _ => {}
+    }
+}
+
+/// Run list: the wheel moves the selection, a click selects a run, and a
+/// click on the selected run opens it.
+fn handle_runs_mouse(app: &mut App, summaries: &[RunSummary], mouse: MouseEvent) {
+    match mouse.kind {
+        MouseEventKind::ScrollUp => app.select_run(summaries, -1),
+        MouseEventKind::ScrollDown => app.select_run(summaries, 1),
+        MouseEventKind::Down(MouseButton::Left) => {
+            let runs = run_filter::visible(summaries, &app.run_filter);
+            let Some(index) =
+                run_list::row_at(app.run_list_rect, app.runs_scroll, runs.len(), mouse.row)
+            else {
+                return;
+            };
+            let Some(run) = runs.get(index) else {
+                return;
+            };
+            if app.selected_run.as_deref() == Some(run.run_id.as_str()) {
+                app.open_selected_run();
+            } else {
+                app.select_run_id(run.run_id.clone());
+            }
+        }
         _ => {}
     }
 }
@@ -2592,7 +2376,6 @@ fn now_ms() -> i64 {
 fn draw(frame: &mut Frame, app: &mut App, summaries: &[RunSummary]) {
     let area = frame.area();
     app.frame_rect = area;
-    app.refresh_node_modal();
     app.inspector_tab_hits.clear();
     let palette = app.palette.clone();
     frame.render_widget(
@@ -2610,59 +2393,73 @@ fn draw(frame: &mut Frame, app: &mut App, summaries: &[RunSummary]) {
         .split(area);
     let body = vertical[0];
     let transport = vertical[1];
-
-    if app.screen == Screen::RunList {
-        draw_run_list(frame, app, summaries, body, transport, &palette);
-        draw_overlays(frame, app, area, transport, &palette);
-        return;
+    match app.screen {
+        Screen::Runs => draw_runs_screen(frame, app, summaries, body, transport, &palette),
+        Screen::Run => draw_run_screen(frame, app, body, transport, &palette),
     }
+    draw_overlays(frame, app, area, transport, &palette);
+}
 
-    let sidebar_collapsed = app.sidebar_collapsed || (!app.sidebar_explicit && area.width < 100);
-    let runs_width = if app.show_sidebar {
-        if sidebar_collapsed {
-            8
-        } else {
-            let max_sidebar = body.width.saturating_sub(MIN_MAIN_WIDTH);
-            app.sidebar_width
-                .clamp(MIN_SIDEBAR_WIDTH, max_sidebar.max(MIN_SIDEBAR_WIDTH))
-        }
-    } else {
-        0
-    };
-    let inspector_height = match app.inspector_height {
-        None if app.list_view && app.list_line_count > 0 => {
-            let share = if body.height < 30 { 2 } else { 3 };
-            let graph = (app.list_line_count as u16 + 2).min(body.height * share / 5);
-            body.height
-                .saturating_sub(graph)
-                .max(resolved_inspector_height(body.height, None))
-        }
-        requested => resolved_inspector_height(body.height, requested),
-    };
-    let rects = app
-        .pane_layout
-        .compute_body_rects(body, runs_width, inspector_height);
-    let main_area = rects.main_rect;
-    app.main_rect = rects.main_rect;
-    app.graph_rect = rects.graph_rect;
-    app.inspector_rect = rects.inspector_rect;
-    app.runs_rect = rects.runs_rect;
-    let sidebar_collapsed = rects.sidebar_collapsed;
-    let zoom_badge = app.pane_layout.status_badge();
+/// The bottom line when there is no run to replay: key hints only.
+fn draw_hint_footer(
+    frame: &mut Frame,
+    app: &mut App,
+    transport: Rect,
+    hint: &str,
+    palette: &Palette,
+) {
+    app.timeline = timeline::TimelineGeometry::default();
+    let footer = Rect::new(
+        transport.x,
+        transport.bottom().saturating_sub(1),
+        transport.width,
+        transport.height.min(1),
+    );
+    let diagnostic = app
+        .theme_diagnostic
+        .as_deref()
+        .map(|value| format!("  {value}"))
+        .unwrap_or_default();
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            format!("{hint}{diagnostic}"),
+            Style::default().fg(palette.muted),
+        )))
+        .style(Style::default().bg(palette.app_bg)),
+        footer,
+    );
+}
 
-    if rects.runs_rect.width > 0 && rects.runs_rect.height > 0 {
-        draw_runs(
-            frame,
-            app,
-            summaries,
-            rects.runs_rect,
-            sidebar_collapsed,
-            zoom_badge,
-        );
-    }
+/// A bordered pane with one message, for loading and empty states.
+fn draw_message_pane(frame: &mut Frame, area: Rect, title: &str, message: &str, palette: &Palette) {
+    frame.render_widget(
+        Paragraph::new(message.to_string())
+            .style(Style::default().fg(palette.text).bg(palette.panel_bg))
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .title(title.to_string())
+                    .style(Style::default().bg(palette.panel_bg))
+                    .border_style(pane_border(palette, false)),
+            ),
+        area,
+    );
+}
 
-    let Some(run_id) = app.selected_run.clone() else {
-        app.graph_nodes.clear();
+/// The run list screen: every run, full width.
+fn draw_runs_screen(
+    frame: &mut Frame,
+    app: &mut App,
+    summaries: &[RunSummary],
+    body: Rect,
+    transport: Rect,
+    palette: &Palette,
+) {
+    app.graph_rect = Rect::default();
+    app.inspector_rect = Rect::default();
+    app.graph_nodes.clear();
+    app.run_list_rect = body;
+    if summaries.is_empty() {
         // In remote mode an empty screen is ambiguous: say whether we are
         // still connecting, failed, or genuinely see no runs.
         let message = match &app.provider {
@@ -2675,43 +2472,83 @@ fn draw(frame: &mut Frame, app: &mut App, summaries: &[RunSummary]) {
             }
             Provider::Remote(_) => "No runs found.".to_string(),
         };
-        frame.render_widget(
-            Paragraph::new(message)
-                .style(Style::default().fg(palette.text).bg(palette.panel_bg))
-                .block(
-                    Block::default()
-                        .borders(Borders::ALL)
-                        .title(with_status_badge(" piw ", zoom_badge))
-                        .style(Style::default().bg(palette.panel_bg))
-                        .border_style(pane_border(&palette, false)),
-                ),
-            main_area,
-        );
-        app.timeline = draw_transport(
+        draw_message_pane(frame, body, " Runs ", &message, palette);
+    } else {
+        let runs = run_filter::visible(summaries, &app.run_filter);
+        let selected = runs
+            .iter()
+            .position(|summary| Some(&summary.run_id) == app.selected_run.as_ref())
+            .unwrap_or(0);
+        let title = app.run_filter.title(runs.len(), summaries.len());
+        run_list::render(
             frame,
-            transport,
-            None,
-            TransportOptions {
-                temporal_replay: None,
-                playing: app.playing,
-                speed: timeline::PLAYBACK_SPEEDS[app.playback_speed_index],
-                diagnostic: app.theme_diagnostic.as_deref(),
-            },
+            body,
+            &runs,
+            selected,
+            &mut app.runs_scroll,
+            now_ms(),
+            &title,
+            palette,
+        );
+    }
+    draw_hint_footer(frame, app, transport, help::FOOTER_KEYS_EMPTY, palette);
+}
+
+/// Local wall-clock start time: `HH:MM` today, `Mon D HH:MM` on other days.
+fn local_start_time(started_at: &str) -> Option<String> {
+    use chrono::{Local, TimeZone};
+    let start = Local
+        .timestamp_millis_opt(parse_timestamp_ms(started_at)?)
+        .single()?;
+    Some(if start.date_naive() == Local::now().date_naive() {
+        start.format("%H:%M").to_string()
+    } else {
+        start.format("%b %-d %H:%M").to_string()
+    })
+}
+
+/// The run screen: this run only. A header line, then the steps beside the
+/// selected step's details (or one of them, or the graph, full screen).
+fn draw_run_screen(
+    frame: &mut Frame,
+    app: &mut App,
+    body: Rect,
+    transport: Rect,
+    palette: &Palette,
+) {
+    let palette = palette.clone();
+    app.run_list_rect = Rect::default();
+    let header_rect = Rect::new(body.x, body.y, body.width, body.height.min(1));
+    let main = Rect::new(
+        body.x,
+        body.y.saturating_add(1),
+        body.width,
+        body.height.saturating_sub(1),
+    );
+    let Some(run_id) = app.selected_run.clone() else {
+        app.graph_nodes.clear();
+        app.stage_bounds.clear();
+        draw_message_pane(
+            frame,
+            body,
+            " piw ",
+            "No run selected. Esc: all runs",
             &palette,
         );
-        draw_overlays(frame, app, area, transport, &palette);
+        draw_hint_footer(
+            frame,
+            app,
+            transport,
+            " Esc: all runs  ?: help  q: quit",
+            &palette,
+        );
         return;
     };
     let replay = app.replay;
     let temporal_replay = app.temporal_replay;
-    let node_style = app.node_style;
     let follow = app.follow;
-    let graph_rect = app.graph_rect;
-    let inspector_rect = app.inspector_rect;
-    let (inner_width, inner_height) = app.graph_viewport();
     let tab = app.tab;
     let inspector_scroll = app.inspector_scroll;
-    let inspector_expanded = app.inspector_expanded;
     let trace_scope = app.trace_scope;
     let trace_selected = app.trace_selected;
     let trace_payload_expanded = app.trace_payload_expanded;
@@ -2728,41 +2565,27 @@ fn draw(frame: &mut Frame, app: &mut App, summaries: &[RunSummary]) {
     // connection must be visible while a cached run is still displayed.
     let Provider::Remote(remote) = &app.provider;
     let remote_status = (!remote.connected()).then(|| remote.status_label());
-    let local_stale = false;
 
     let Some(data) = app.provider.data(&run_id) else {
         app.graph_nodes.clear();
+        app.stage_bounds.clear();
         let Provider::Remote(remote) = &app.provider;
         let run_error = remote.view_error(&run_id);
         let connection_error = remote.error();
-        frame.render_widget(
-            Paragraph::new(loading_message(
-                run_error.as_deref(),
-                connection_error.as_deref(),
-            ))
-            .style(Style::default().fg(palette.text).bg(palette.panel_bg))
-            .block(
-                Block::default()
-                    .borders(Borders::ALL)
-                    .title(with_status_badge(" piw ", zoom_badge))
-                    .style(Style::default().bg(palette.panel_bg))
-                    .border_style(pane_border(&palette, false)),
-            ),
-            main_area,
-        );
-        app.timeline = draw_transport(
+        draw_message_pane(
             frame,
-            transport,
-            None,
-            TransportOptions {
-                temporal_replay: None,
-                playing: app.playing,
-                speed: timeline::PLAYBACK_SPEEDS[app.playback_speed_index],
-                diagnostic: app.theme_diagnostic.as_deref(),
-            },
+            body,
+            &format!(" {} · Esc: all runs ", sanitize_text(&run_id)),
+            loading_message(run_error.as_deref(), connection_error.as_deref()),
             &palette,
         );
-        draw_overlays(frame, app, area, transport, &palette);
+        draw_hint_footer(
+            frame,
+            app,
+            transport,
+            " Esc: all runs  ?: help  q: quit",
+            &palette,
+        );
         return;
     };
 
@@ -2795,7 +2618,6 @@ fn draw(frame: &mut Frame, app: &mut App, summaries: &[RunSummary]) {
         }
         counts
     };
-    // Graph pane.
     let view = GraphView {
         state: data.state,
         display: data.display,
@@ -2835,377 +2657,481 @@ fn draw(frame: &mut Frame, app: &mut App, summaries: &[RunSummary]) {
         temporal_node_id.or_else(|| selected_step.map(|step| step.node_id.as_str()))
     };
     let rendered_at = now_ms();
-    let list_view = app.list_view;
-    if list_view && (app.follow || app.focused_node.is_none()) {
+    if app.open_at_first_step && !steps.is_empty() {
+        app.open_at_first_step = false;
+        if at_latest && data.display.status.is_terminal() && data.step_start == 0 {
+            app.focused_node = Some(steps[0].node_id.clone());
+            app.inspected_attempt = None;
+            app.follow = false;
+        }
+    }
+    if app.follow || app.focused_node.is_none() {
         if let Some(node_id) = followed_node_id {
             if app.focused_node.as_deref() != Some(node_id) {
                 app.focused_node = Some(node_id.to_string());
                 app.inspected_attempt = None;
+                app.graph_panned = false;
+                app.stages_panned = false;
             }
         }
     }
-    // List view: the inspector shows the selected node's chosen attempt, or
-    // its latest attempt at the replay position.
-    let inspected_node = app.focused_node.clone().filter(|_| list_view);
-    let inspected_step = match inspected_node.as_deref() {
-        Some(node_id) => {
-            let attempts = visible_attempts(&data, node_id, replay);
-            app.inspected_attempt
-                .as_deref()
-                .and_then(|id| attempts.iter().find(|step| step.attempt_id == id).copied())
-                .or(attempts.last().copied())
+    // The details show the selected step's chosen attempt, or its latest
+    // attempt at the replay position.
+    let inspected_node = app.focused_node.clone();
+    let inspected_step = inspected_node.as_deref().and_then(|node_id| {
+        let attempts = visible_attempts(&data, node_id, replay);
+        app.inspected_attempt
+            .as_deref()
+            .and_then(|id| attempts.iter().find(|step| step.attempt_id == id).copied())
+            .or(attempts.last().copied())
+    });
+    // Load the artifacts the details refer to once per shown attempt.
+    if let Some(step) = inspected_step {
+        if app.artifacts_requested.as_deref() != Some(step.attempt_id.as_str()) {
+            let mut paths = Vec::new();
+            collect_artifact_paths(&step.prompt, &mut paths);
+            collect_artifact_paths(&step.output, &mut paths);
+            paths.sort();
+            paths.dedup();
+            app.artifacts_requested = Some(step.attempt_id.clone());
+            app.pending_artifacts = Some((run_id.clone(), paths));
         }
-        None => selected_step,
-    };
+    }
     let run_finished = at_latest && data.display.status.is_terminal();
     let graph_projection_ready = selected_index < 0 || data.graph_cursor == selected_index as u64;
-    let cache_key = GraphCacheKey {
+    let rows_key = GraphCacheKey {
         run_id: run_id.clone(),
         graph_revision: data.graph_revision,
         replay_position: selected_index,
         graph_cursor: data.graph_cursor,
         at_latest,
-        node_style,
-        list_view,
+        node_style: None,
         elapsed_second: if at_latest && data.display.active_node(data.state).is_some() {
             rendered_at / 1_000
         } else {
             0
         },
     };
-    let cache = cached_graph(
-        &mut app.graph_cache,
-        cache_key,
+    let canvas_key = rows_key.clone();
+    let rows = cached_graph(
+        &mut app.rows_cache,
+        rows_key,
         graph_projection_ready,
         || {
-            if list_view {
-                let computed;
-                let layout = match data.graph_layout {
-                    Some(layout) => layout,
-                    None => {
-                        computed = layout_graph(data.snapshot?);
-                        &computed
-                    }
-                };
-                let mut rows = graph_rows(&view, layout, render_index, at_latest, rendered_at)?;
-                // Verdicts come from the shown attempt's boolean outputs.
-                let upto = (render_index + 1).clamp(0, steps.len() as i64) as usize;
-                for row in &mut rows {
-                    let last = steps[..upto]
-                        .iter()
-                        .rev()
-                        .find(|step| step.node_id == row.node_id);
-                    if let Some(Value::Object(output)) = last.map(|step| &step.output) {
-                        row.verdicts = output
-                            .iter()
-                            .filter_map(|(key, value)| {
-                                value.as_bool().map(|flag| (key.clone(), flag))
-                            })
-                            .take(2)
-                            .collect();
-                    }
+            let computed;
+            let layout = match data.graph_layout {
+                Some(layout) => layout,
+                None => {
+                    computed = layout_graph(data.snapshot?);
+                    &computed
                 }
-                return Some(GraphContent::Rows(rows));
+            };
+            let mut rows = graph_rows(&view, layout, render_index, at_latest, rendered_at)?;
+            // Verdicts come from the shown attempt's boolean outputs.
+            let upto = (render_index + 1).clamp(0, steps.len() as i64) as usize;
+            for row in &mut rows {
+                let last = steps[..upto]
+                    .iter()
+                    .rev()
+                    .find(|step| step.node_id == row.node_id);
+                if let Some(Value::Object(output)) = last.map(|step| &step.output) {
+                    row.verdicts = output
+                        .iter()
+                        .filter_map(|(key, value)| value.as_bool().map(|flag| (key.clone(), flag)))
+                        .take(2)
+                        .collect();
+                }
             }
-            data.graph_layout
-                .map_or_else(
-                    || render_graph(&view, render_index, at_latest, rendered_at, node_style),
-                    |layout| {
-                        render_graph_with_layout(
-                            &view,
-                            layout,
-                            render_index,
-                            at_latest,
-                            rendered_at,
-                            node_style,
-                        )
-                    },
-                )
-                .map(GraphContent::Canvas)
+            Some(rows)
         },
     );
-    let rendered_graph = cache.and_then(GraphContent::canvas);
-    let list = cache
-        .and_then(GraphContent::rows)
-        .map(|rows| graph_list::build(rows, inner_width, run_finished, &palette));
-    app.list_line_count = list.as_ref().map_or(0, |list| list.lines.len());
-    app.graph_nodes = match &list {
-        Some(list) => list.bounds.clone(),
-        None => rendered_graph
-            .map(|rendered| rendered.node_bounds.clone())
-            .unwrap_or_default(),
-    };
-    let offset = match &list {
-        // One axis only: rows never move sideways and never pad past the ends.
-        Some(list) => {
-            let followed = inspected_node
-                .as_deref()
-                .or(followed_node_id)
-                .and_then(|node_id| list.bounds.iter().find(|node| node.node_id == node_id));
-            (
-                0,
-                graph_list::scroll_to(
-                    followed,
-                    app.graph_offset.1,
-                    list.lines.len(),
-                    inner_height,
-                    follow,
-                ),
+
+    // Panels. Their sizes depend on the screen and the workflow only.
+    let build_list = |width: u16| {
+        rows.map(|rows| {
+            graph_list::build(
+                rows,
+                width.saturating_sub(2) as usize,
+                run_finished,
+                &palette,
             )
-        }
-        None => graph_camera(
-            rendered_graph,
-            app.graph_offset,
-            (inner_width, inner_height),
-            follow && graph_projection_ready,
-            followed_node_id,
-        ),
-    };
-    app.graph_offset = offset;
-    let rows_runs = rendered_graph
-        .map(|rendered| {
-            rendered
-                .canvas
-                .render_runs_window(offset.0, offset.1, inner_width, inner_height)
         })
-        .unwrap_or_else(|| vec![Vec::new(); inner_height]);
-    let lines: Vec<Line> = match &list {
-        Some(list) => list
-            .lines
-            .iter()
-            .skip(offset.1.max(0) as usize)
-            .take(inner_height)
-            .cloned()
-            .collect(),
-        None => rows_runs
-            .iter()
-            .map(|runs| graph::viewport_line(runs, 0, inner_width, &palette))
-            .collect(),
     };
+    let column_width = if main.width < STACK_BELOW_WIDTH {
+        main.width
+    } else {
+        stage_column_width(main.width)
+    };
+    let stage_lines = build_list(column_width).map_or(0, |list| list.lines.len());
+    let panels = run_panels(main, focus, app.maximized, app.details_open, stage_lines);
+    app.stages_rect = panels.stages;
+    app.graph_rect = panels.graph;
+    app.inspector_rect = panels.details;
+    let inspector_rect = panels.details;
+
+    // The stage list scrolls only to keep the selected stage in view.
+    let list = build_list(panels.stages.width).filter(|_| panels.stages.width > 0);
+    app.stage_bounds = list
+        .as_ref()
+        .map(|list| list.bounds.clone())
+        .unwrap_or_default();
+    let stages_height = viewport_of(panels.stages).1;
+    if let Some(list) = &list {
+        let selected = inspected_node
+            .as_deref()
+            .filter(|_| !app.stages_panned)
+            .and_then(|node_id| list.bounds.iter().find(|node| node.node_id == node_id));
+        app.stages_scroll =
+            graph_list::scroll_to(selected, app.stages_scroll, list.lines.len(), stages_height);
+    }
+
+    // The graph, in the biggest boxes that show it whole.
+    let graph_viewport = viewport_of(panels.graph);
+    let render_canvas = |style: GraphNodeStyle| {
+        data.graph_layout.map_or_else(
+            || render_graph(&view, render_index, at_latest, rendered_at, style),
+            |layout| {
+                render_graph_with_layout(&view, layout, render_index, at_latest, rendered_at, style)
+            },
+        )
+    };
+    let rendered_graph = if graph_viewport.0 == 0 || graph_viewport.1 == 0 {
+        None
+    } else {
+        let fitted = app
+            .fitted_style
+            .as_ref()
+            .filter(|fitted| fitted.run_id == run_id && fitted.viewport == graph_viewport)
+            .map(|fitted| fitted.style);
+        let fitted = fitted.or_else(|| {
+            let style = fitting_style(graph_viewport, |style| {
+                render_canvas(style).map(|graph| graph.canvas.size())
+            })?;
+            app.fitted_style = Some(FittedStyle {
+                run_id: run_id.clone(),
+                viewport: graph_viewport,
+                style,
+            });
+            Some(style)
+        });
+        let style = app.node_style.or(fitted).unwrap_or(GraphNodeStyle::Small);
+        let key = GraphCacheKey {
+            node_style: Some(style),
+            ..canvas_key
+        };
+        cached_graph(&mut app.graph_cache, key, graph_projection_ready, || {
+            render_canvas(style)
+        })
+    };
+    app.graph_nodes = rendered_graph
+        .map(|rendered| rendered.node_bounds.clone())
+        .unwrap_or_default();
+    app.graph_offset = graph_camera(
+        rendered_graph,
+        app.graph_offset,
+        graph_viewport,
+        inspected_node.as_deref().filter(|_| !app.graph_panned),
+    );
+    let graph_offset = app.graph_offset;
+
+    // Header: this run, and the way back.
     let capture = capture_integrity(&data);
-    let mut graph_flags = Vec::new();
-    if follow && !list_view {
-        graph_flags.push("FOLLOW");
-    }
-    if data.display.status == RunStatus::Paused {
-        graph_flags.push("PAUSED");
-    }
+    let mut flags = Vec::new();
     if capture.status == "failed" {
-        graph_flags.push("CAPTURE FAILED");
+        flags.push("CAPTURE FAILED");
     } else if capture.status == "invalid" {
-        graph_flags.push("CAPTURE INVALID");
+        flags.push("CAPTURE INVALID");
     }
     if !graph_projection_ready {
-        graph_flags.push("LOADING REPLAY");
-    }
-    if local_stale {
-        graph_flags.push("STALE DATA");
-    }
-    if let Some(badge) = zoom_badge {
-        graph_flags.push(badge);
+        flags.push("LOADING REPLAY");
     }
     if let Some(status) = remote_status {
-        graph_flags.push(match status {
+        flags.push(match status {
             "connecting" => "CONNECTING",
             "reconnecting" => "RECONNECTING",
             _ => "DISCONNECTED",
         });
     }
-    let suffix = if graph_flags.is_empty() {
-        String::new()
-    } else {
-        format!(" — {}", graph_flags.join(" · "))
-    };
-    let graph_title = format!(
-        " {} {}{} ",
-        sanitize_text(&data.state.workflow_name),
-        graph_position_label(at_latest, data.live),
-        suffix
-    );
+    let status = data.display.status;
+    let paused = status == RunStatus::Paused;
+    let end = display_end_ms(status, data.state.finished_at.as_deref(), now_ms());
+    let elapsed = parse_timestamp_ms(&data.state.started_at)
+        .map(|start| format!(" {}", format_duration((end - start).max(0))))
+        .unwrap_or_default();
+    let started = local_start_time(&data.state.started_at)
+        .map(|time| format!(" · started {time}"))
+        .unwrap_or_default();
+    let mut header = vec![
+        Span::styled(
+            format!(" {} ", sanitize_text(&data.state.workflow_name)),
+            Style::default()
+                .fg(palette.text)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled("· ", Style::default().fg(palette.muted)),
+        Span::styled(
+            format!(
+                "{} {}",
+                status_glyph(status),
+                if paused { "paused" } else { status.label() }
+            ),
+            status_style(status, &palette).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(elapsed, Style::default().fg(palette.subtext)),
+        Span::styled(started, Style::default().fg(palette.muted)),
+    ];
+    if !flags.is_empty() {
+        header.push(Span::styled(
+            format!(" · {}", flags.join(" · ")),
+            Style::default()
+                .fg(palette.warning)
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
+    header.push(Span::styled(
+        " · Esc: all runs",
+        Style::default().fg(palette.muted),
+    ));
+    let header = Line::from(header);
     let legend = graph_list::legend(&palette);
-    let show_legend =
-        list_view && graph_rect.width as usize >= graph_title.chars().count() + legend.width() + 4;
-    let mut graph_block = Block::default()
-        .borders(Borders::ALL)
-        .title(graph_title)
-        .title_bottom(if focus == Focus::Graph && list_view {
-            " j/k node · / find · r replay to node · n/N attempt · h/l edge · Enter details · z canvas "
-        } else if focus == Focus::Graph {
-            " ←↓↑→ node · n/N cycle · Enter details · Shift+arrows pan · z list "
-        } else {
-            ""
-        })
-        .style(Style::default().bg(palette.canvas_bg))
-        .border_style(pane_border(&palette, focus == Focus::Graph));
-    if show_legend {
-        graph_block = graph_block.title_top(legend.right_aligned());
-    }
+    let legend_fits = header_rect.width as usize >= header.width() + legend.width() + 4;
     frame.render_widget(
-        Paragraph::new(lines)
-            .style(Style::default().fg(palette.text).bg(palette.canvas_bg))
-            .block(graph_block),
-        graph_rect,
+        Paragraph::new(header).style(Style::default().bg(palette.app_bg)),
+        header_rect,
     );
-    let focused_bounds = app
-        .focused_node
-        .as_ref()
-        .filter(|_| focus == Focus::Graph || list_view)
-        .and_then(|node_id| app.graph_nodes.iter().find(|node| &node.node_id == node_id));
-    if let Some(node) = focused_bounds {
-        let left = (node.x - offset.0).max(0);
-        let top = (node.y - offset.1).max(0);
-        let right = (node.x + node.width - offset.0).min(inner_width as i64);
-        let bottom = (node.y + node.height - offset.1).min(inner_height as i64);
-        if left < right && top < bottom {
-            let highlight = Rect::new(
-                graph_rect.x + 1 + left as u16,
-                graph_rect.y + 1 + top as u16,
-                (right - left) as u16,
-                (bottom - top) as u16,
-            );
-            frame
-                .buffer_mut()
-                .set_style(highlight, Style::default().bg(palette.selection_bg));
-        }
-    }
-
-    // Inspector pane. Tabs get their own control row so their complete visual
-    // labels are also their complete mouse targets.
-    let inspector_title = if app.graph_rect.width == 0 || app.graph_rect.height == 0 {
-        with_status_badge(" Inspector · t or 1-4: tab ", zoom_badge)
-    } else {
-        " Inspector · t or 1-4: tab ".to_string()
-    };
-    let inspector_block = Block::default()
-        .borders(Borders::ALL)
-        .title(inspector_title)
-        .style(Style::default().bg(palette.panel_bg))
-        .border_style(pane_border(&palette, focus == Focus::Inspector));
-    let inspector_inner = inspector_block.inner(inspector_rect);
-    frame.render_widget(inspector_block, inspector_rect);
-    let tabs_height = inspector_inner.height.min(1);
-    let separator_height = u16::from(inspector_inner.height >= 3);
-    let tabs_rect = Rect::new(
-        inspector_inner.x,
-        inspector_inner.y,
-        inspector_inner.width,
-        tabs_height,
-    );
-    let separator_rect = Rect::new(
-        inspector_inner.x,
-        inspector_inner.y.saturating_add(tabs_height),
-        inspector_inner.width,
-        separator_height,
-    );
-    let content_rect = Rect::new(
-        inspector_inner.x,
-        separator_rect.y.saturating_add(separator_height),
-        inspector_inner.width,
-        inspector_inner
-            .height
-            .saturating_sub(tabs_height)
-            .saturating_sub(separator_height),
-    );
-    app.inspector_tab_hits = render_inspector_tabs(frame, tabs_rect, tab, list_view, &palette);
-    if separator_height > 0 {
+    if legend_fits {
         frame.render_widget(
-            Paragraph::new("─".repeat(separator_rect.width as usize))
-                .style(Style::default().fg(palette.border).bg(palette.panel_bg)),
-            separator_rect,
+            Paragraph::new(legend.right_aligned()).style(Style::default().bg(palette.app_bg)),
+            header_rect,
         );
     }
 
-    let selected_step = if list_view {
-        inspected_step
+    let (restore, max_key) = if app.maximized {
+        (" · maximized", "M or Esc back")
     } else {
-        selected_step
+        ("", "M max")
     };
-    let inspector_lines = match tab {
-        InspectorTab::Steps if list_view => match inspected_node.as_deref() {
-            Some(node_id) => {
-                let detail = node_panel_detail(node_detail(
-                    &data,
-                    node_id,
-                    replay,
-                    inspected_step.map(|step| step.attempt_id.as_str()),
-                ));
-                let mut lines = vec![Line::from(Span::styled(
-                    sanitize_text(node_id),
-                    Style::default()
-                        .fg(palette.text)
-                        .add_modifier(Modifier::BOLD),
-                ))];
-                lines.extend(node_modal::lines(
-                    &detail,
-                    content_rect.width as usize,
-                    &palette,
-                ));
-                lines
-            }
-            None => vec![Line::from(Span::styled(
-                "Select a node with j/k.",
-                Style::default().fg(palette.muted),
-            ))],
-        },
-        InspectorTab::Steps => steps_lines(
-            &data,
-            visible_steps,
-            selected_step,
-            bounded_index,
-            inspector_expanded,
-            content_rect.width as usize,
+    if let Some(list) = &list {
+        let top = app.stages_scroll.max(0);
+        let shown: Vec<Line> = list
+            .lines
+            .iter()
+            .skip(top as usize)
+            .take(stages_height)
+            .cloned()
+            .collect();
+        draw_panel(
+            frame,
+            panels.stages,
+            &format!(" Stages{restore} "),
+            &format!(" j/k stage · ←/→ run order · Enter details · {max_key} "),
+            focus == Panel::Stages,
+            shown,
+            palette.canvas_bg,
             &palette,
-        ),
-        InspectorTab::Trace => trace_lines(
-            data.events,
-            visible_steps,
-            selected_step,
-            trace_scope,
-            trace_selected,
-            trace_payload_expanded,
-            content_rect.width as usize,
+        );
+        select_node(
+            frame,
+            panels.stages,
+            &list.bounds,
+            (0, top),
+            app.focused_node.as_deref(),
             &palette,
-        ),
-        InspectorTab::Conversation => conversation::conversation_lines(
-            data.session_entries,
-            data.session_events,
-            visible_steps,
-            selected_step,
-            conversation::ConversationRenderOptions {
-                at_latest_step: at_latest,
-                through_event_seq,
-                width: content_rect.width as usize,
-                palette: &palette,
-                run_dir: data.run_dir,
-                remote_artifacts: &data.remote_artifacts,
-                selected_entry: Some(conversation_selected),
-                payload_expanded: conversation_payload_expanded,
-                replay_checkpoint: data.session_replay_checkpoint,
+        );
+        let below = list
+            .lines
+            .len()
+            .saturating_sub(top as usize + stages_height);
+        draw_more_below(frame, panels.stages, below, &palette);
+    } else if panels.stages.width > 0 {
+        draw_message_pane(frame, panels.stages, " Stages ", "Loading…", &palette);
+    }
+
+    if panels.graph.width > 0 && panels.graph.height > 0 {
+        let lines: Vec<Line> = rendered_graph
+            .map(|rendered| {
+                rendered.canvas.render_runs_window(
+                    graph_offset.0,
+                    graph_offset.1,
+                    graph_viewport.0,
+                    graph_viewport.1,
+                )
+            })
+            .unwrap_or_else(|| vec![Vec::new(); graph_viewport.1])
+            .iter()
+            .map(|runs| graph::viewport_line(runs, 0, graph_viewport.0, &palette))
+            .collect();
+        let whole = rendered_graph.is_none_or(|rendered| {
+            let (width, height) = rendered.canvas.size();
+            width <= graph_viewport.0 && height <= graph_viewport.1
+        });
+        let title = format!(
+            " Graph {}{}{}{restore} ",
+            graph_position_label(at_latest, data.live),
+            if follow { " · follow" } else { "" },
+            if whole {
+                ""
+            } else {
+                " · part of it, moves with the selection"
             },
-        ),
-        InspectorTab::Info => info_lines(&data, &run_id, &palette),
-    };
-    let inspector_height = content_rect.height as usize;
-    let max_scroll = inspector_lines.len().saturating_sub(inspector_height);
-    let scroll =
-        if (tab == InspectorTab::Trace && at_latest && trace_scope == TraceScope::LoadedPage)
-            || (tab == InspectorTab::Conversation && at_latest && conversation_follow)
-        {
-            max_scroll
-        } else {
-            inspector_scroll.min(max_scroll)
+        );
+        draw_panel(
+            frame,
+            panels.graph,
+            &title,
+            &format!(" ←↓↑→ box · n/N run order · Enter details · +/- size · {max_key} "),
+            focus == Panel::Graph,
+            lines,
+            palette.canvas_bg,
+            &palette,
+        );
+        select_node(
+            frame,
+            panels.graph,
+            &app.graph_nodes,
+            graph_offset,
+            app.focused_node.as_deref(),
+            &palette,
+        );
+    }
+
+    // Details panel. Tabs get their own control row so their complete
+    // visual labels are also their complete mouse targets.
+    if inspector_rect.width > 0 && inspector_rect.height > 0 {
+        let details_focused = focus == Panel::Details;
+        let stops = walk_stops(&data, replay);
+        let step = node_walk::position(
+            &stops,
+            inspected_node.as_deref(),
+            inspected_step.map(|step| step.attempt_id.as_str()),
+        )
+        .map(|index| {
+            format!(
+                " · step {} of {}",
+                data.step_start as usize + index + 1,
+                (data.step_total as usize).max(data.step_start as usize + stops.len())
+            )
+        })
+        .unwrap_or_default();
+        let title = format!(" Details{step}{restore} ");
+        let inspector_block = Block::default()
+            .borders(Borders::ALL)
+            .title(title)
+            .title_bottom(match (details_focused, app.maximized) {
+                (false, _) => "",
+                (true, false) => " ←/→ step · j/k scroll · Esc close · M max ",
+                (true, true) => " ←/→ step · j/k scroll · M or Esc back ",
+            })
+            .style(Style::default().bg(palette.panel_bg))
+            .border_style(pane_border(&palette, details_focused));
+        let inspector_inner = inspector_block.inner(inspector_rect);
+        frame.render_widget(inspector_block, inspector_rect);
+        let tabs_height = inspector_inner.height.min(1);
+        let separator_height = u16::from(inspector_inner.height >= 3);
+        let tabs_rect = Rect::new(
+            inspector_inner.x,
+            inspector_inner.y,
+            inspector_inner.width,
+            tabs_height,
+        );
+        let separator_rect = Rect::new(
+            inspector_inner.x,
+            inspector_inner.y.saturating_add(tabs_height),
+            inspector_inner.width,
+            separator_height,
+        );
+        let content_rect = Rect::new(
+            inspector_inner.x,
+            separator_rect.y.saturating_add(separator_height),
+            inspector_inner.width,
+            inspector_inner
+                .height
+                .saturating_sub(tabs_height)
+                .saturating_sub(separator_height),
+        );
+        app.inspector_tab_hits = render_inspector_tabs(frame, tabs_rect, tab, &palette);
+        if separator_height > 0 {
+            frame.render_widget(
+                Paragraph::new("─".repeat(separator_rect.width as usize))
+                    .style(Style::default().fg(palette.border).bg(palette.panel_bg)),
+                separator_rect,
+            );
+        }
+        let width = content_rect.width as usize;
+        let inspector_lines = match tab {
+            InspectorTab::Details => match inspected_node.as_deref() {
+                Some(node_id) => step_details::lines(
+                    &node_panel_detail(node_detail(
+                        &data,
+                        node_id,
+                        replay,
+                        inspected_step.map(|step| step.attempt_id.as_str()),
+                    )),
+                    width,
+                    &palette,
+                ),
+                None => vec![Line::from(Span::styled(
+                    "Select a stage.",
+                    Style::default().fg(palette.muted),
+                ))],
+            },
+            InspectorTab::Trace => trace_lines(
+                data.events,
+                visible_steps,
+                inspected_step,
+                trace_scope,
+                trace_selected,
+                trace_payload_expanded,
+                width,
+                &palette,
+            ),
+            InspectorTab::Conversation => conversation::conversation_lines(
+                data.session_entries,
+                data.session_events,
+                visible_steps,
+                inspected_step,
+                conversation::ConversationRenderOptions {
+                    at_latest_step: at_latest,
+                    through_event_seq,
+                    width,
+                    palette: &palette,
+                    run_dir: data.run_dir,
+                    remote_artifacts: &data.remote_artifacts,
+                    selected_entry: Some(conversation_selected),
+                    payload_expanded: conversation_payload_expanded,
+                    replay_checkpoint: data.session_replay_checkpoint,
+                },
+            ),
+            InspectorTab::Info => info_lines(&data, &run_id, &palette),
         };
-    app.inspector_scroll = scroll;
-    app.inspector_scrolls[tab.index()] = scroll;
-    let shown: Vec<Line> = inspector_lines
-        .into_iter()
-        .skip(scroll)
-        .take(inspector_height)
-        .collect();
-    frame.render_widget(
-        Paragraph::new(shown).style(Style::default().fg(palette.text).bg(palette.panel_bg)),
-        content_rect,
-    );
+        let inspector_height = content_rect.height as usize;
+        let max_scroll = inspector_lines.len().saturating_sub(inspector_height);
+        let scroll =
+            if (tab == InspectorTab::Trace && at_latest && trace_scope == TraceScope::LoadedPage)
+                || (tab == InspectorTab::Conversation && at_latest && conversation_follow)
+            {
+                max_scroll
+            } else {
+                inspector_scroll.min(max_scroll)
+            };
+        app.inspector_scroll = scroll;
+        app.inspector_scrolls[tab.index()] = scroll;
+        let shown: Vec<Line> = inspector_lines
+            .into_iter()
+            .skip(scroll)
+            .take(inspector_height)
+            .collect();
+        frame.render_widget(
+            Paragraph::new(shown).style(Style::default().fg(palette.text).bg(palette.panel_bg)),
+            content_rect,
+        );
+        draw_more_below(
+            frame,
+            inspector_rect,
+            max_scroll.saturating_sub(scroll),
+            &palette,
+        );
+    }
 
     let capture_diagnostic = matches!(capture.status, "failed" | "invalid").then(|| {
         capture
@@ -3229,70 +3155,83 @@ fn draw(frame: &mut Frame, app: &mut App, summaries: &[RunSummary]) {
         },
         &palette,
     );
-    draw_overlays(frame, app, area, transport, &palette);
 }
 
-/// The run list screen: every run the filter shows, full width, with the run
-/// list's key hints in the footer.
-fn draw_run_list(
+/// One bordered panel: its title, and its keys while it has focus.
+#[allow(clippy::too_many_arguments)]
+fn draw_panel(
     frame: &mut Frame,
-    app: &mut App,
-    summaries: &[RunSummary],
-    body: Rect,
-    transport: Rect,
+    area: Rect,
+    title: &str,
+    keys: &str,
+    focused: bool,
+    lines: Vec<Line>,
+    background: ratatui::style::Color,
     palette: &Palette,
 ) {
-    app.main_rect = Rect::default();
-    app.graph_rect = Rect::default();
-    app.inspector_rect = Rect::default();
-    app.runs_rect = body;
-    app.timeline = timeline::TimelineGeometry::default();
-    let runs = run_filter::visible(summaries, &app.run_filter);
-    let selected = runs
+    let mut block = Block::default()
+        .borders(Borders::ALL)
+        .title(title.to_string())
+        .style(Style::default().bg(background))
+        .border_style(pane_border(palette, focused));
+    if focused {
+        block = block.title_bottom(keys.to_string());
+    }
+    frame.render_widget(
+        Paragraph::new(lines)
+            .style(Style::default().fg(palette.text).bg(background))
+            .block(block),
+        area,
+    );
+}
+
+/// The selection, drawn the same way in the stage list and the graph.
+fn select_node(
+    frame: &mut Frame,
+    area: Rect,
+    nodes: &[NodeBounds],
+    offset: (i64, i64),
+    selected: Option<&str>,
+    palette: &Palette,
+) {
+    let Some(node) = nodes
         .iter()
-        .position(|summary| Some(&summary.run_id) == app.selected_run.as_ref())
-        .unwrap_or(0);
-    let title = app.run_filter.title(runs.len(), summaries.len());
-    // Without a connection an empty list is ambiguous: say why.
-    let Provider::Remote(remote) = &app.provider;
-    let title = if remote.connected() {
-        title
-    } else {
-        with_status_badge(&title, Some(remote.status_label()))
+        .find(|node| Some(node.node_id.as_str()) == selected)
+    else {
+        return;
     };
-    run_list::render(
-        frame,
-        body,
-        &runs,
-        selected,
-        &mut app.runs_scroll,
-        now_ms(),
-        &title,
-        palette,
-    );
-    frame.render_widget(
-        Paragraph::new("").style(Style::default().bg(palette.app_bg)),
-        transport,
-    );
-    let footer = Rect::new(
-        transport.x,
-        transport.bottom().saturating_sub(1),
-        transport.width,
-        transport.height.min(1),
-    );
-    let hint = match app.theme_diagnostic.as_deref() {
-        Some(diagnostic) => Span::styled(
-            format!(" {diagnostic}"),
-            Style::default().fg(palette.warning),
-        ),
-        None => Span::styled(
-            format!(" {}", help::FOOTER_KEYS_RUN_LIST),
-            Style::default().fg(palette.muted),
-        ),
-    };
-    frame.render_widget(
-        Paragraph::new(Line::from(hint)).style(Style::default().bg(palette.app_bg)),
-        footer,
+    let (width, height) = viewport_of(area);
+    let left = (node.x - offset.0).max(0);
+    let top = (node.y - offset.1).max(0);
+    let right = (node.x + node.width - offset.0).min(width as i64);
+    let bottom = (node.y + node.height - offset.1).min(height as i64);
+    if left < right && top < bottom {
+        let highlight = Rect::new(
+            area.x + 1 + left as u16,
+            area.y + 1 + top as u16,
+            (right - left) as u16,
+            (bottom - top) as u16,
+        );
+        frame
+            .buffer_mut()
+            .set_style(highlight, Style::default().bg(palette.selection_bg));
+    }
+}
+
+/// Says on the bottom border that a panel goes on below.
+fn draw_more_below(frame: &mut Frame, area: Rect, below: usize, palette: &Palette) {
+    let label = format!(" ↓ {below} more ");
+    let width = unicode_width::UnicodeWidthStr::width(label.as_str()) as u16;
+    if below == 0 || area.height < 2 || width + 2 > area.width {
+        return;
+    }
+    frame.buffer_mut().set_string(
+        area.right() - width - 1,
+        area.bottom() - 1,
+        &label,
+        Style::default()
+            .fg(palette.accent)
+            .add_modifier(Modifier::BOLD),
     );
 }
 
@@ -3326,7 +3265,7 @@ fn draw_overlays(frame: &mut Frame, app: &App, area: Rect, transport: Rect, pale
             frame,
             footer,
             &app.node_search,
-            "type part of a node name · Enter keep · Esc close",
+            "type part of a step name · Enter keep · Esc close",
             palette,
         );
     }
@@ -3336,17 +3275,6 @@ fn draw_overlays(frame: &mut Frame, app: &App, area: Rect, transport: Rect, pale
     }
     if let Some(picker) = &app.trace_picker {
         trace_picker::render(frame, area, picker, palette);
-    }
-    if let Some(modal) = &app.node_modal {
-        node_modal::render(
-            frame,
-            area,
-            &modal.detail,
-            &modal.state,
-            modal.position,
-            modal.attempt.as_deref(),
-            palette,
-        );
     }
     if let Some(state) = &app.help {
         help::render(frame, area, state, palette);
@@ -3516,212 +3444,27 @@ fn pane_border(palette: &Palette, focused: bool) -> Style {
     })
 }
 
-fn with_status_badge(title: &str, badge: Option<&str>) -> String {
-    match badge {
-        Some(badge) => {
-            let trimmed = title.trim();
-            if trimmed.is_empty() {
-                format!(" {badge} ")
-            } else {
-                format!(" {trimmed} · {badge} ")
-            }
-        }
-        None => title.to_string(),
-    }
-}
-
-fn draw_runs(
-    frame: &mut Frame,
-    app: &mut App,
-    summaries: &[RunSummary],
-    area: Rect,
-    collapsed: bool,
-    zoom_badge: Option<&str>,
-) {
-    let palette = &app.palette;
-    let height = area.height.saturating_sub(2) as usize;
-    let runs = run_filter::visible(summaries, &app.run_filter);
-    let selected = runs
-        .iter()
-        .position(|summary| Some(&summary.run_id) == app.selected_run.as_ref())
-        .unwrap_or(0);
-    if selected < app.runs_scroll {
-        app.runs_scroll = selected;
-    } else if height > 0 && selected >= app.runs_scroll + height {
-        app.runs_scroll = selected + 1 - height;
-    }
-    let lines: Vec<Line> = runs
-        .iter()
-        .enumerate()
-        .skip(app.runs_scroll)
-        .take(height.max(1))
-        .map(|(index, summary)| {
-            let marker = if index == selected { "▶ " } else { "  " };
-            let name = summary
-                .run_title
-                .clone()
-                .unwrap_or_else(|| summary.workflow_name.clone());
-            let interrupted = if summary.possibly_interrupted {
-                " ?"
-            } else {
-                ""
-            };
-            let end = display_end_ms(
-                summary.display.status,
-                summary.finished_at.as_deref(),
-                now_ms(),
-            );
-            let elapsed = parse_timestamp_ms(&summary.started_at)
-                .map(|start| format!(" {}", format_duration((end - start).max(0))))
-                .unwrap_or_default();
-            let mut spans = if collapsed {
-                let initial = sanitize_text(&name)
-                    .chars()
-                    .next()
-                    .unwrap_or('?')
-                    .to_string();
-                vec![
-                    Span::raw(if index == selected { "▶" } else { " " }),
-                    Span::styled(
-                        status_glyph(summary.display.status),
-                        status_style(summary.display.status, palette),
-                    ),
-                    Span::raw(initial),
-                    Span::styled(
-                        if summary.possibly_interrupted {
-                            "?"
-                        } else {
-                            " "
-                        },
-                        Style::default().fg(palette.timed_out),
-                    ),
-                ]
-            } else {
-                vec![
-                    Span::raw(marker.to_string()),
-                    Span::styled(
-                        format!("{} ", status_glyph(summary.display.status)),
-                        status_style(summary.display.status, palette),
-                    ),
-                    Span::raw(sanitize_text(&name)),
-                    Span::styled(elapsed, Style::default().fg(palette.muted)),
-                    Span::styled(
-                        interrupted.to_string(),
-                        Style::default().fg(palette.timed_out),
-                    ),
-                ]
-            };
-            if index == selected {
-                spans = spans
-                    .into_iter()
-                    .map(|span| {
-                        span.patch_style(
-                            Style::default()
-                                .bg(palette.selection_bg)
-                                .add_modifier(Modifier::BOLD),
-                        )
-                    })
-                    .collect();
-            }
-            Line::from(spans)
-        })
-        .collect();
-    let runs_title = if collapsed {
-        " R ".to_string()
-    } else {
-        app.run_filter.title(runs.len(), summaries.len())
-    };
-    let runs_title = if app.graph_rect.width == 0 || app.graph_rect.height == 0 {
-        with_status_badge(&runs_title, zoom_badge)
-    } else {
-        runs_title
-    };
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .title(runs_title)
-        .style(Style::default().bg(palette.panel_bg))
-        .border_style(pane_border(palette, app.focus == Focus::Runs));
-    frame.render_widget(
-        Paragraph::new(lines)
-            .style(Style::default().fg(palette.text).bg(palette.panel_bg))
-            .block(block),
-        area,
-    );
-}
-
-/// Everything the details popup shows for one node, limited to the steps
-/// visible at the replay position.
-/// A value for people to read: text prints as text with real line breaks,
-/// objects as `key: value` lines, and nested values indented below their key.
-fn readable_text(value: &Value) -> String {
-    fn scalar(value: &Value) -> String {
-        match value {
-            Value::String(text) => text.clone(),
-            Value::Object(_) => "{}".to_string(),
-            Value::Array(_) => "[]".to_string(),
-            other => other.to_string(),
-        }
-    }
-    fn nested(value: &Value) -> bool {
-        match value {
-            Value::Object(map) => !map.is_empty(),
-            Value::Array(items) => !items.is_empty(),
-            Value::String(text) => text.contains('\n'),
-            _ => false,
-        }
-    }
-    fn write(value: &Value, indent: usize, out: &mut String) {
-        let pad = " ".repeat(indent);
-        match value {
-            Value::Object(map) if !map.is_empty() => {
-                for (key, item) in map {
-                    if nested(item) {
-                        out.push_str(&format!("{pad}{key}:\n"));
-                        write(item, indent + 2, out);
-                    } else {
-                        out.push_str(&format!("{pad}{key}: {}\n", scalar(item)));
-                    }
-                }
-            }
-            Value::Array(items) if !items.is_empty() => {
-                for item in items {
-                    if nested(item) {
-                        out.push_str(&format!("{pad}-\n"));
-                        write(item, indent + 2, out);
-                    } else {
-                        out.push_str(&format!("{pad}- {}\n", scalar(item)));
-                    }
-                }
-            }
-            other => {
-                for line in scalar(other).lines() {
-                    out.push_str(&format!("{pad}{line}\n"));
-                }
-            }
-        }
-    }
-    let mut out = String::new();
-    write(value, 0, &mut out);
-    out.trim_end().to_string()
-}
-
-/// The Node tab leads with what matters: status, the attempt, timing and
-/// routing, then the output. Timestamps and ids move below the output.
-fn node_panel_detail(mut detail: node_modal::NodeDetail) -> node_modal::NodeDetail {
+/// The details column leads with what matters: status, the attempt, timing
+/// and routing, then the content. Timestamps and ids move to a "more"
+/// section after the output.
+fn node_panel_detail(mut detail: step_details::StepDetail) -> step_details::StepDetail {
     const LEAD: [&str; 5] = ["attempt", "duration", "switch on", "command", "exit code"];
-    // The row already shows the type; the panel spends its lines on content.
-    detail.node_type.clear();
     let (lead, rest): (Vec<_>, Vec<_>) = detail
         .fields
         .into_iter()
         .partition(|(label, _)| LEAD.contains(&label.as_str()));
-    // A single attempt says nothing; several get the key that switches them.
+    // A single attempt says nothing.
     detail.fields = lead
         .into_iter()
         .filter(|(label, value)| !(label == "attempt" && value == "1 of 1"))
         .map(|(label, value)| {
             if label == "attempt" {
-                (label, format!("{value}  (n/N: other attempts)"))
+                let which = match value.split_once(" of ") {
+                    Some(("1", _)) => " (first)",
+                    Some((shown, total)) if shown == total => " (latest)",
+                    _ => "",
+                };
+                (label, format!("{value}{which}"))
             } else {
                 (label, value)
             }
@@ -3741,13 +3484,38 @@ fn node_panel_detail(mut detail: node_modal::NodeDetail) -> node_modal::NodeDeta
             .unwrap_or(detail.sections.len());
         detail.sections.insert(
             at,
-            node_modal::Section {
+            step_details::Section {
                 title: "more".to_string(),
-                body,
+                body: step_details::SectionBody::Code(body),
             },
         );
     }
     detail
+}
+
+/// Every time a stage ran up to the replay position, oldest first, then the
+/// stage that runs now.
+fn walk_stops(data: &RunData, replay: Option<i64>) -> Vec<node_walk::Stop> {
+    let upper = replay.unwrap_or(data.step_total as i64 - 1) - data.step_start as i64;
+    let mut stops: Vec<_> = data
+        .state
+        .steps
+        .iter()
+        .take((upper + 1).max(0) as usize)
+        .map(|step| node_walk::Stop {
+            node_id: step.node_id.clone(),
+            attempt_id: Some(step.attempt_id.clone()),
+        })
+        .collect();
+    if replay.is_none() {
+        if let Some(node_id) = data.display.active_node(data.state) {
+            stops.push(node_walk::Stop {
+                node_id: node_id.to_string(),
+                attempt_id: None,
+            });
+        }
+    }
+    stops
 }
 
 /// The attempts of `node_id` that have happened at the replay position,
@@ -3767,15 +3535,15 @@ fn visible_attempts<'a>(
         .collect()
 }
 
-/// Details of one node at the replay position: the attempt named by
+/// Details of one step at the replay position: the attempt named by
 /// `attempt_id` when it has happened by then, else the latest one.
 fn node_detail(
     data: &RunData,
     node_id: &str,
     replay: Option<i64>,
     attempt_id: Option<&str>,
-) -> node_modal::NodeDetail {
-    use node_modal::{Level, Section};
+) -> step_details::StepDetail {
+    use step_details::{Level, Section, SectionBody};
     let attempts = visible_attempts(data, node_id, replay);
     let shown = attempt_id
         .and_then(|id| attempts.iter().position(|step| step.attempt_id == id))
@@ -3793,12 +3561,6 @@ fn node_detail(
         }
         None => ("not reached yet", Level::Neutral),
     };
-    let node_type = data
-        .snapshot
-        .and_then(|snapshot| snapshot.node_type(node_id))
-        .or(last.map(|step| step.node_type.as_str()))
-        .unwrap_or_default()
-        .to_string();
     let mut fields: Vec<(String, String)> = Vec::new();
     let mut field = |label: &str, value: String| fields.push((label.to_string(), value));
     if let Some(index) = shown {
@@ -3825,20 +3587,6 @@ fn node_detail(
             }
         }
     }
-    let mut sections = Vec::new();
-    let mut section = |title: &str, value: &Value| {
-        let body = match resolved_detail_value(value, data.run_dir, &data.remote_artifacts) {
-            Value::String(text) => text,
-            other if title == "definition" => {
-                serde_json::to_string_pretty(&other).unwrap_or_else(|_| other.to_string())
-            }
-            other => readable_text(&other),
-        };
-        sections.push(Section {
-            title: title.to_string(),
-            body,
-        });
-    };
     if let Some(snapshot) = data.snapshot {
         for edge in &snapshot.edges {
             match edge {
@@ -3857,39 +3605,57 @@ fn node_detail(
             }
         }
     }
+    let resolved =
+        |value: &Value| resolved_detail_value(value, data.run_dir, &data.remote_artifacts);
+    // Free text renders as markdown; structured values as readable fields.
+    let content = |value: &Value| match resolved(value) {
+        Value::String(text) => SectionBody::Markdown(text),
+        other => SectionBody::Value(other),
+    };
+    let mut sections = Vec::new();
     if let Some(step) = last {
         if let Some(error) = &step.error {
-            section("error", &Value::String(error.clone()));
+            sections.push(Section {
+                title: "error".to_string(),
+                body: SectionBody::Markdown(error.clone()),
+            });
         }
         if !step.output.is_null() {
-            section("output", &step.output);
+            let output = resolved(&step.output);
+            sections.push(Section {
+                title: "output".to_string(),
+                body: match human_decision_markdown(&output) {
+                    Some(markdown) => SectionBody::Markdown(markdown),
+                    None => SectionBody::Value(output),
+                },
+            });
         }
         if !step.prompt.is_null() {
-            section("prompt", &step.prompt);
+            sections.push(Section {
+                title: "prompt".to_string(),
+                body: content(&step.prompt),
+            });
         }
     }
     if let Some(definition) = data
         .snapshot
         .and_then(|snapshot| snapshot.nodes.get(node_id))
     {
-        section("definition", definition);
+        let definition = resolved(definition);
+        sections.push(Section {
+            title: "definition".to_string(),
+            body: SectionBody::Code(
+                serde_json::to_string_pretty(&definition)
+                    .unwrap_or_else(|_| definition.to_string()),
+            ),
+        });
     }
-    node_modal::NodeDetail {
+    step_details::StepDetail {
         node_id: node_id.to_string(),
-        node_type,
         status: status.to_string(),
         level,
         fields,
         sections,
-    }
-}
-
-fn outcome_glyph(outcome: NodeOutcome, palette: &Palette) -> (&'static str, Style) {
-    match outcome {
-        NodeOutcome::Ok => ("✓", Style::default().fg(palette.success)),
-        NodeOutcome::Failed => ("✗", Style::default().fg(palette.error)),
-        NodeOutcome::TimedOut => ("×", Style::default().fg(palette.timed_out)),
-        NodeOutcome::Cancelled => ("~", Style::default().fg(palette.cancelled)),
     }
 }
 
@@ -4043,356 +3809,113 @@ fn resolved_detail_value(
     resolve_remote_artifacts(value, remote_artifacts)
 }
 
-fn push_value_lines(
-    lines: &mut Vec<Line<'static>>,
-    label: &str,
-    value: &Value,
-    run_dir: Option<&std::path::Path>,
-    remote_artifacts: &HashMap<String, std::result::Result<String, String>>,
-    width: usize,
-    palette: &Palette,
-) {
-    let decoded = resolved_detail_value(value, run_dir, remote_artifacts);
-    let rendered = match decoded {
-        Value::String(text) => text,
-        other => serde_json::to_string_pretty(&other).unwrap_or_else(|_| other.to_string()),
-    };
-    for (index, logical_line) in rendered.lines().enumerate() {
-        push_detail_line(
-            lines,
-            if index == 0 { label } else { "" },
-            logical_line,
-            width,
-            palette,
-        );
-    }
-    if rendered.is_empty() {
-        push_detail_line(lines, label, "—", width, palette);
-    }
-}
-
-fn push_human_decision_presentation(
-    lines: &mut Vec<Line<'static>>,
-    value: &Value,
-    run_dir: Option<&std::path::Path>,
-    remote_artifacts: &HashMap<String, std::result::Result<String, String>>,
-    width: usize,
-    palette: &Palette,
-) -> bool {
-    let decoded = resolved_detail_value(value, run_dir, remote_artifacts);
-    if decoded.get("schema").and_then(Value::as_str)
-        != Some("pi-workflows.human-decision-request.v1")
+/// A human-decision request as readable markdown, or `None` when `value` is
+/// not one. The machine `subject` stays hidden; only its digest shows.
+fn human_decision_markdown(value: &Value) -> Option<String> {
+    if value.get("schema").and_then(Value::as_str) != Some("pi-workflows.human-decision-request.v1")
     {
-        return false;
+        return None;
     }
-    let Some(presentation) = decoded.get("presentation") else {
-        push_detail_line(
-            lines,
-            "decision",
-            "Invalid readable presentation",
-            width,
-            palette,
-        );
-        return true;
+    let mut out: Vec<String> = Vec::new();
+    if let Some(title) = value.get("title").and_then(Value::as_str) {
+        out.push(format!("## {title}"));
+    }
+    let Some(presentation) = value.get("presentation") else {
+        out.push("*Invalid readable presentation*".to_string());
+        return Some(out.join("\n\n"));
     };
-    if let Some(title) = decoded.get("title").and_then(Value::as_str) {
-        push_detail_line(lines, "decision", title, width, palette);
-    }
     if let Some(summary) = presentation.get("summary").and_then(Value::as_str) {
-        push_detail_line(lines, "summary", summary, width, palette);
+        out.push(summary.to_string());
     }
-    if let Some(blocks) = presentation.get("blocks").and_then(Value::as_array) {
-        for block in blocks {
-            match block.get("kind").and_then(Value::as_str) {
-                Some("section") => {
-                    if let Some(title) = block.get("title").and_then(Value::as_str) {
-                        push_detail_line(lines, "section", title, width, palette);
-                    }
+    for block in presentation
+        .get("blocks")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let text = |key: &str| block.get(key).and_then(Value::as_str);
+        match block.get("kind").and_then(Value::as_str) {
+            Some("section") => {
+                if let Some(title) = text("title") {
+                    out.push(format!("### {title}"));
                 }
-                Some("paragraph") => {
-                    if let Some(text) = block.get("text").and_then(Value::as_str) {
-                        push_detail_line(lines, "details", text, width, palette);
-                    }
-                }
-                Some("preformatted") => {
-                    if let Some(text) = block.get("text").and_then(Value::as_str) {
-                        for (index, logical_line) in text.lines().enumerate() {
-                            push_detail_line(
-                                lines,
-                                if index == 0 { "text" } else { "" },
-                                logical_line,
-                                width,
-                                palette,
-                            );
-                        }
-                    }
-                }
-                Some("bullets") => {
-                    if let Some(items) = block.get("items").and_then(Value::as_array) {
-                        for item in items.iter().filter_map(Value::as_str) {
-                            push_detail_line(lines, "", &format!("• {item}"), width, palette);
-                        }
-                    }
-                }
-                Some("fields") => {
-                    if let Some(items) = block.get("items").and_then(Value::as_array) {
-                        for item in items {
-                            if let (Some(label), Some(value)) = (
-                                item.get("label").and_then(Value::as_str),
-                                item.get("value").and_then(Value::as_str),
-                            ) {
-                                push_detail_line(lines, label, value, width, palette);
-                            }
-                        }
-                    }
-                }
-                _ => push_detail_line(
-                    lines,
-                    "decision",
-                    "Unsupported presentation block",
-                    width,
-                    palette,
-                ),
             }
+            Some("paragraph") => {
+                if let Some(body) = text("text") {
+                    out.push(body.to_string());
+                }
+            }
+            Some("preformatted") => {
+                if let Some(body) = text("text") {
+                    out.push(format!("```\n{body}\n```"));
+                }
+            }
+            Some("bullets") => {
+                let items: Vec<String> = block
+                    .get("items")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(|item| format!("- {item}"))
+                    .collect();
+                if !items.is_empty() {
+                    out.push(items.join("\n"));
+                }
+            }
+            Some("fields") => {
+                let items: Vec<String> = block
+                    .get("items")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|item| {
+                        Some(format!(
+                            "- **{}**: {}",
+                            item.get("label").and_then(Value::as_str)?,
+                            item.get("value").and_then(Value::as_str)?
+                        ))
+                    })
+                    .collect();
+                if !items.is_empty() {
+                    out.push(items.join("\n"));
+                }
+            }
+            _ => out.push("*Unsupported presentation block*".to_string()),
         }
     }
-    if let Some(choices) = decoded.get("choices").and_then(Value::as_object) {
-        for choice in choices.values() {
-            if let Some(label) = choice.get("label").and_then(Value::as_str) {
-                push_detail_line(lines, "choice", label, width, palette);
-            }
-            if let Some(prompt) = choice.pointer("/input/prompt").and_then(Value::as_str) {
-                push_detail_line(lines, "input", prompt, width, palette);
-            }
-        }
+    let choices: Vec<String> = value
+        .get("choices")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flat_map(|choices| choices.values())
+        .filter_map(|choice| {
+            let label = choice.get("label").and_then(Value::as_str)?;
+            Some(
+                match choice.pointer("/input/prompt").and_then(Value::as_str) {
+                    Some(prompt) => format!("- **{label}** (asks: {prompt})"),
+                    None => format!("- **{label}**"),
+                },
+            )
+        })
+        .collect();
+    if !choices.is_empty() {
+        out.push(format!("### Choices\n\n{}", choices.join("\n")));
     }
-    if let Some(digest) = decoded.get("presentationDigest").and_then(Value::as_str) {
-        push_detail_line(lines, "presentation", digest, width, palette);
+    let mut meta = Vec::new();
+    if let Some(digest) = value.get("presentationDigest").and_then(Value::as_str) {
+        meta.push(format!("- presentation: `{digest}`"));
     }
-    if let Some(digest) = decoded.get("subjectDigest").and_then(Value::as_str) {
-        push_detail_line(lines, "subject", digest, width, palette);
+    if let Some(digest) = value.get("subjectDigest").and_then(Value::as_str) {
+        meta.push(format!("- subject: `{digest}`"));
     }
-    if let Some(revision) = decoded.get("revision").and_then(Value::as_u64) {
-        push_detail_line(lines, "revision", &revision.to_string(), width, palette);
+    if let Some(revision) = value.get("revision").and_then(Value::as_u64) {
+        meta.push(format!("- revision: {revision}"));
     }
-    true
-}
-
-fn steps_lines(
-    data: &RunData,
-    visible_steps: &[StepRecord],
-    selected_step: Option<&StepRecord>,
-    bounded_index: i64,
-    expanded: bool,
-    width: usize,
-    palette: &Palette,
-) -> Vec<Line<'static>> {
-    let mut lines: Vec<Line<'static>> = Vec::new();
-    // Only the steps visible at the replay position: while scrubbing, the
-    // pane must not reveal outcomes the graph does not show yet.
-    for (index, step) in visible_steps.iter().enumerate() {
-        let (glyph, style) = outcome_glyph(step.outcome, palette);
-        let selected = bounded_index >= 0 && index == bounded_index as usize;
-        let marker = if selected { "▶" } else { " " };
-        let mut line = vec![
-            Span::raw(format!("{marker} ")),
-            Span::styled(glyph.to_string(), style),
-            Span::raw(sanitize_text(&format!(
-                " {} [{}] {}",
-                step.node_id,
-                step.node_type,
-                step_duration(step)
-            ))),
-        ];
-        if step.conversation.is_some() {
-            line.push(Span::styled(
-                " ◆".to_string(),
-                Style::default().fg(palette.replay_focus),
-            ));
-        }
-        if selected {
-            line = line
-                .into_iter()
-                .map(|span| span.add_modifier(Modifier::BOLD))
-                .collect();
-        }
-        lines.push(Line::from(line));
+    if !meta.is_empty() {
+        out.push(meta.join("\n"));
     }
-    if let Some(step) = selected_step {
-        lines.push(Line::from(""));
-        lines.push(Line::from(Span::styled(
-            sanitize_text(&format!(
-                "── step {} ({}) ──",
-                step.node_id, step.attempt_id
-            )),
-            Style::default().fg(palette.muted),
-        )));
-        lines.push(Line::from(Span::styled(
-            if expanded {
-                "expanded details (Enter to collapse)"
-            } else {
-                "summary (Enter to expand)"
-            },
-            Style::default().fg(palette.muted),
-        )));
-        if let Some(snapshot) = data.snapshot {
-            for edge in &snapshot.edges {
-                if let EdgeDef::Switch { from, switch } = edge {
-                    if from == &step.node_id {
-                        for (case, target) in &switch.cases {
-                            push_detail_line(
-                                &mut lines,
-                                "branch",
-                                &format!(
-                                    "{} -> {}",
-                                    sanitize_text(case),
-                                    target.as_str().map(sanitize_text).unwrap_or_default()
-                                ),
-                                width,
-                                palette,
-                            );
-                        }
-                    }
-                }
-            }
-        }
-        if expanded {
-            if !step.prompt.is_null() {
-                push_value_lines(
-                    &mut lines,
-                    "prompt",
-                    &step.prompt,
-                    data.run_dir,
-                    &data.remote_artifacts,
-                    width,
-                    palette,
-                );
-            }
-            if !push_human_decision_presentation(
-                &mut lines,
-                &step.output,
-                data.run_dir,
-                &data.remote_artifacts,
-                width,
-                palette,
-            ) {
-                push_value_lines(
-                    &mut lines,
-                    "output",
-                    &step.output,
-                    data.run_dir,
-                    &data.remote_artifacts,
-                    width,
-                    palette,
-                );
-            }
-            if let Some(action) = &step.action {
-                push_detail_line(
-                    &mut lines,
-                    "action type",
-                    &action.action_type,
-                    width,
-                    palette,
-                );
-                if let Some(command) = &action.command {
-                    push_detail_line(&mut lines, "command", command, width, palette);
-                }
-                if let Some(args) = &action.args {
-                    push_detail_line(
-                        &mut lines,
-                        "arguments",
-                        &serde_json::to_string(args).unwrap_or_default(),
-                        width,
-                        palette,
-                    );
-                }
-                if let Some(cwd) = &action.cwd {
-                    push_detail_line(&mut lines, "working dir", cwd, width, palette);
-                }
-                if let Some(exit_code) = &action.exit_code {
-                    push_detail_line(
-                        &mut lines,
-                        "exit code",
-                        &exit_code.to_string(),
-                        width,
-                        palette,
-                    );
-                }
-                if let Some(signal) = &action.signal {
-                    push_detail_line(&mut lines, "signal", &signal.to_string(), width, palette);
-                }
-                if let Some(duration) = action.duration_ms {
-                    push_detail_line(
-                        &mut lines,
-                        "action time",
-                        &format_duration(duration as i64),
-                        width,
-                        palette,
-                    );
-                }
-            }
-            if let Some(scope_id) = &step.settings_scope_id {
-                push_detail_line(&mut lines, "settings scope", scope_id, width, palette);
-                push_detail_line(
-                    &mut lines,
-                    "settings change",
-                    &step.settings_change_number.unwrap_or(0).to_string(),
-                    width,
-                    palette,
-                );
-                if let Some(hash) = &step.settings_hash {
-                    push_detail_line(&mut lines, "settings hash", hash, width, palette);
-                }
-            }
-            if let Some(error) = &step.error {
-                push_detail_line(&mut lines, "error", error, width, palette);
-            }
-            push_detail_line(&mut lines, "started", &step.started_at, width, palette);
-            push_detail_line(&mut lines, "finished", &step.finished_at, width, palette);
-        } else {
-            if !step.prompt.is_null() {
-                lines.push(Line::from(vec![
-                    Span::styled("prompt: ", Style::default().fg(palette.accent)),
-                    Span::raw(preview_value(
-                        &step.prompt,
-                        data.run_dir,
-                        &data.remote_artifacts,
-                    )),
-                ]));
-            }
-            lines.push(Line::from(vec![
-                Span::styled("output: ", Style::default().fg(palette.accent)),
-                Span::raw(preview_value(
-                    &step.output,
-                    data.run_dir,
-                    &data.remote_artifacts,
-                )),
-            ]));
-            if let Some(action) = &step.action {
-                let command = action.command.clone().unwrap_or_default();
-                lines.push(Line::from(vec![
-                    Span::styled("action: ", Style::default().fg(palette.accent)),
-                    Span::raw(sanitize_text(&format!(
-                        "{} {}",
-                        action.action_type, command
-                    ))),
-                ]));
-            }
-            if let Some(change) = step.settings_change_number {
-                lines.push(Line::from(vec![
-                    Span::styled("settings: ", Style::default().fg(palette.accent)),
-                    Span::raw(change.to_string()),
-                ]));
-            }
-            if let Some(error) = &step.error {
-                lines.push(Line::from(vec![
-                    Span::styled("error: ", Style::default().fg(palette.error)),
-                    Span::raw(sanitize_text(error)),
-                ]));
-            }
-        }
-    }
-    lines
+    Some(out.join("\n\n"))
 }
 
 fn trace_events_for_scope<'a>(
@@ -5064,17 +4587,15 @@ fn draw_transport(
 #[cfg(test)]
 mod tests {
     use super::{
-        cached_graph, centered_camera, clamp_camera_axis, collect_artifact_paths,
-        completed_step_at, contains, current_progress_epoch, display_end_ms,
-        display_reason_content, event_step_index, graph_camera, graph_position_label,
-        inspector_height_for_drag, inspector_tab_label, inspector_tab_layout, loading_message,
-        next_page_cursor, own_step_event, page_range, parse_run_summary, progress_rates,
-        push_human_decision_presentation, reconcile_selected_run, resolve_remote_artifacts,
-        resolved_inspector_height, sidebar_width_for_drag, step_projection_contains,
-        temporal_delay_from_page, temporal_through_seq, trace_events_for_scope,
-        valid_session_binding, GraphCacheKey, GraphContent, GraphNodeStyle, InspectorTab,
-        NodeBounds, Palette, Rect, RenderedGraph, StepRecord, TemporalDelay, TraceScope,
-        DEFAULT_NODE_STYLE,
+        cached_graph, clamp_camera_axis, collect_artifact_paths, completed_step_at, contains,
+        current_progress_epoch, display_end_ms, display_reason_content, event_step_index,
+        fitting_style, graph_camera, graph_position_label, human_decision_markdown,
+        inspector_tab_label, inspector_tab_layout, loading_message, next_page_cursor,
+        own_step_event, page_range, parse_run_summary, progress_rates, reconcile_selected_run,
+        resolve_remote_artifacts, run_panels, step_projection_contains, temporal_delay_from_page,
+        temporal_through_seq, trace_events_for_scope, valid_session_binding, GraphCacheKey,
+        GraphNodeStyle, InspectorTab, NodeBounds, Panel, Rect, RenderedGraph, StepRecord,
+        TemporalDelay, TraceScope,
     };
     use serde_json::json;
     use std::collections::HashMap;
@@ -5212,17 +4733,64 @@ mod tests {
     }
 
     #[test]
-    fn bordered_nodes_are_the_default() {
-        assert_eq!(DEFAULT_NODE_STYLE, GraphNodeStyle::Box);
+    fn the_biggest_box_size_that_shows_the_whole_graph_wins() {
+        let size = |style| {
+            Some(match style {
+                GraphNodeStyle::Box => (90, 80),
+                GraphNodeStyle::Small => (60, 30),
+                GraphNodeStyle::Line => (50, 20),
+            })
+        };
+        assert_eq!(fitting_style((100, 90), size), Some(GraphNodeStyle::Box));
+        assert_eq!(fitting_style((90, 33), size), Some(GraphNodeStyle::Small));
+        // Nothing with a box fits: keep the shape, the view follows.
+        assert_eq!(fitting_style((40, 25), size), Some(GraphNodeStyle::Small));
+        assert_eq!(fitting_style((40, 25), |_| None), None);
+    }
+
+    #[test]
+    fn opening_the_details_never_moves_the_graph() {
+        for (width, height) in [(149, 40), (173, 33), (100, 20)] {
+            let main = Rect::new(0, 1, width, height);
+            let two = run_panels(main, Panel::Stages, false, false, 12);
+            let three = run_panels(main, Panel::Details, false, true, 12);
+            assert_eq!(two.details, Rect::default());
+            assert_eq!(two.graph, three.graph);
+            assert_eq!(two.graph.height, height);
+            assert_eq!(two.stages.width + two.graph.width, width);
+            assert_eq!(three.stages.height + three.details.height, height);
+            assert!(three.details.height > three.stages.height);
+        }
+        // Maximized: the focused panel alone.
+        let main = Rect::new(0, 1, 149, 40);
+        for focus in [Panel::Stages, Panel::Graph, Panel::Details] {
+            let panels = run_panels(main, focus, true, true, 12);
+            let shown = match focus {
+                Panel::Stages => panels.stages,
+                Panel::Graph => panels.graph,
+                Panel::Details => panels.details,
+            };
+            assert_eq!(shown, main);
+        }
+        // One column: the graph shows only while it has focus.
+        let narrow = Rect::new(0, 1, 80, 22);
+        assert_eq!(
+            run_panels(narrow, Panel::Stages, false, false, 12).graph,
+            Rect::default()
+        );
+        assert_eq!(
+            run_panels(narrow, Panel::Graph, false, true, 12).graph,
+            narrow
+        );
     }
 
     #[test]
     fn inspector_tabs_are_visible_full_label_mouse_targets() {
         let area = Rect::new(10, 4, 80, 1);
-        let hits = inspector_tab_layout(area, false);
+        let hits = inspector_tab_layout(area);
         assert_eq!(hits.len(), InspectorTab::ALL.len());
         for hit in &hits {
-            let label = inspector_tab_label(hit.tab, area.width, false);
+            let label = inspector_tab_label(hit.tab, area.width);
             assert_eq!(hit.rect.width, label.chars().count() as u16);
             assert_eq!(
                 hits.iter()
@@ -5243,7 +4811,7 @@ mod tests {
 
     #[test]
     fn inspector_tabs_keep_all_icon_buttons_on_narrow_panes() {
-        let hits = inspector_tab_layout(Rect::new(0, 0, 20, 1), true);
+        let hits = inspector_tab_layout(Rect::new(0, 0, 20, 1));
         assert_eq!(hits.len(), InspectorTab::ALL.len());
         assert!(hits.iter().all(|hit| hit.rect.width == 3));
     }
@@ -5378,33 +4946,46 @@ mod tests {
     }
 
     #[test]
-    fn follow_camera_centers_the_node_even_at_canvas_edges() {
-        let node = NodeBounds {
-            node_id: "first".into(),
-            x: 0,
-            y: 0,
+    fn the_camera_moves_only_when_the_selected_box_would_leave_the_panel() {
+        use crate::canvas::{CanvasStyle, CharCanvas};
+        let node = |id: &str, y: i64| NodeBounds {
+            node_id: id.into(),
+            x: 10,
+            y,
             width: 20,
             height: 3,
         };
-        assert_eq!(centered_camera(Some(&node), (100, 30), (80, 20)), (-30, -9));
-        assert_eq!(clamp_camera_axis(-30, 100, 80), -30);
-        assert_eq!(clamp_camera_axis(-9, 30, 20), -9);
-    }
-
-    #[test]
-    fn maximizing_graph_routes_keys_to_the_visible_pane() {
-        use super::{pane_zoom::*, Focus};
-
-        let mut layout = PaneLayoutState::default();
-        layout.apply_action(ZoomKeyAction::ToggleMaximizeGraph, Focus::Runs.pane_id());
-        let focus = Focus::Runs.in_zoom(layout.zoom);
-        assert_eq!(focus, Focus::Graph);
-        assert_eq!(focus.cycle(false, true, layout.zoom), Focus::Graph);
-        assert_eq!(focus.cycle(true, true, layout.zoom), Focus::Graph);
-
-        layout.apply_action(ZoomKeyAction::RestoreSplit, focus.pane_id());
-        assert_eq!(focus.cycle(false, true, layout.zoom), Focus::Inspector);
-        assert_eq!(focus.cycle(true, true, layout.zoom), Focus::Runs);
+        let graph = |width: i64, height: i64| {
+            let mut canvas = CharCanvas::new();
+            canvas.put(width - 1, height - 1, 'x', CanvasStyle::Plain);
+            RenderedGraph {
+                canvas,
+                node_bounds: vec![node("a", 0), node("b", 10), node("c", 60)],
+            }
+        };
+        let tall = graph(40, 70);
+        let at = |offset, id| graph_camera(Some(&tall), offset, (80, 30), Some(id));
+        let start = at((0, 0), "a");
+        assert_eq!(start, (-20, 0));
+        // Still on screen: nothing moves. Off screen: just far enough.
+        assert_eq!(at(start, "b"), start);
+        let down = at(start, "c");
+        assert_eq!(down, (-20, 37));
+        assert_eq!(at(down, "c"), down);
+        // A manual pan stays put, inside the graph.
+        assert_eq!(
+            graph_camera(Some(&tall), (0, 12), (80, 30), None),
+            (-20, 12)
+        );
+        // A graph that fits is centred and never moves.
+        let small = graph(40, 20);
+        for id in ["a", "b"] {
+            assert_eq!(
+                graph_camera(Some(&small), (7, 9), (80, 30), Some(id)),
+                (-20, -5)
+            );
+        }
+        assert_eq!(clamp_camera_axis(500, 100, 80), 20);
     }
 
     #[test]
@@ -5421,10 +5002,10 @@ mod tests {
         let render = || {
             let mut canvas = CharCanvas::new();
             canvas.put(119, 39, 'x', CanvasStyle::Plain);
-            Some(GraphContent::Canvas(RenderedGraph {
+            Some(RenderedGraph {
                 canvas,
                 node_bounds: vec![node.clone()],
-            }))
+            })
         };
         let key = GraphCacheKey {
             run_id: "run".into(),
@@ -5432,17 +5013,15 @@ mod tests {
             replay_position: 8,
             graph_cursor: 8,
             at_latest: false,
-            node_style: GraphNodeStyle::Box,
-            list_view: false,
+            node_style: Some(GraphNodeStyle::Box),
             elapsed_second: 0,
         };
         let mut cache = None;
         let viewport = (80, 30);
-        let manual_offset = (52, 12);
-        let initial =
-            cached_graph(&mut cache, key.clone(), true, render).and_then(GraphContent::canvas);
+        let manual_offset = (32, 8);
+        let initial = cached_graph(&mut cache, key.clone(), true, render);
         assert_eq!(
-            graph_camera(initial, manual_offset, viewport, false, None),
+            graph_camera(initial, manual_offset, viewport, None),
             manual_offset
         );
 
@@ -5452,11 +5031,10 @@ mod tests {
         };
         let loading = cached_graph(&mut cache, pending.clone(), false, || {
             panic!("rendered while loading")
-        })
-        .and_then(GraphContent::canvas);
+        });
         assert_eq!(loading.unwrap().node_bounds[0].node_id, "visible");
         assert_eq!(
-            graph_camera(loading, manual_offset, viewport, false, None),
+            graph_camera(loading, manual_offset, viewport, None),
             manual_offset
         );
 
@@ -5466,11 +5044,10 @@ mod tests {
         };
         let empty = cached_graph(&mut cache, other_run, false, || {
             panic!("rendered while loading")
-        })
-        .and_then(GraphContent::canvas);
+        });
         assert!(empty.is_none());
         assert_eq!(
-            graph_camera(empty, manual_offset, viewport, true, None),
+            graph_camera(empty, manual_offset, viewport, None),
             manual_offset
         );
 
@@ -5478,32 +5055,22 @@ mod tests {
             graph_cursor: 4,
             ..pending
         };
-        let resolved = cached_graph(&mut cache, ready, true, render).and_then(GraphContent::canvas);
+        let resolved = cached_graph(&mut cache, ready, true, render);
         assert_eq!(
-            graph_camera(resolved, manual_offset, viewport, false, None),
+            graph_camera(resolved, manual_offset, viewport, None),
             manual_offset
         );
-        let list = GraphCacheKey {
-            list_view: true,
+        let other_size = GraphCacheKey {
+            node_style: Some(GraphNodeStyle::Small),
             graph_cursor: 4,
             replay_position: 4,
             ..cache.as_ref().unwrap().key.clone()
         };
-        assert!(
-            cached_graph(&mut cache, list, false, || panic!("rendered while loading")).is_none()
-        );
+        assert!(cached_graph(&mut cache, other_size, false, || panic!(
+            "rendered while loading"
+        ))
+        .is_none());
         assert_eq!(cache.unwrap().key.graph_cursor, 4);
-    }
-
-    #[test]
-    fn manual_panel_sizes_stay_responsive() {
-        assert_eq!(resolved_inspector_height(40, None), 16);
-        assert_eq!(resolved_inspector_height(40, Some(100)), 35);
-        assert_eq!(resolved_inspector_height(8, Some(20)), 3);
-        assert_eq!(sidebar_width_for_drag(Rect::new(5, 0, 120, 30), 44), 40);
-        assert_eq!(sidebar_width_for_drag(Rect::new(5, 0, 40, 30), 100), 16);
-        assert_eq!(inspector_height_for_drag(Rect::new(20, 2, 100, 26), 18), 10);
-        assert_eq!(inspector_height_for_drag(Rect::new(20, 2, 100, 8), 2), 3);
     }
 
     #[test]
@@ -5555,21 +5122,8 @@ mod tests {
                 }
             }
         });
-        let mut lines = Vec::new();
-        assert!(push_human_decision_presentation(
-            &mut lines,
-            &request,
-            None,
-            &HashMap::new(),
-            100,
-            &Palette::catppuccin(),
-        ));
-        let rendered = lines
-            .iter()
-            .flat_map(|line| line.spans.iter())
-            .map(|span| span.content.as_ref())
-            .collect::<Vec<_>>()
-            .join("\n");
+        let rendered = human_decision_markdown(&request).expect("a decision request");
+        assert!(human_decision_markdown(&json!({"title": "plain"})).is_none());
         assert!(rendered.contains("Review the readable plan."));
         assert!(rendered.contains("Apply the safe change."));
         assert!(rendered.contains("What should change?"));
@@ -5614,22 +5168,26 @@ mod tests {
     }
 
     #[test]
-    fn panel_hides_a_lone_attempt_and_names_the_switch_key_for_several() {
-        let detail = |attempt: &str| crate::ui::node_modal::NodeDetail {
+    fn details_hide_a_lone_attempt_and_name_the_first_and_latest() {
+        let detail = |attempt: &str| crate::ui::step_details::StepDetail {
             node_id: "n".to_string(),
-            node_type: "agent".to_string(),
             status: "completed".to_string(),
-            level: crate::ui::node_modal::Level::Success,
+            level: crate::ui::step_details::Level::Success,
             fields: vec![("attempt".to_string(), attempt.to_string())],
             sections: Vec::new(),
         };
         assert!(super::node_panel_detail(detail("1 of 1")).fields.is_empty());
         assert_eq!(
+            super::node_panel_detail(detail("1 of 2")).fields[0].1,
+            "1 of 2 (first)"
+        );
+        assert_eq!(
+            super::node_panel_detail(detail("2 of 2")).fields[0].1,
+            "2 of 2 (latest)"
+        );
+        assert_eq!(
             super::node_panel_detail(detail("2 of 3")).fields,
-            vec![(
-                "attempt".to_string(),
-                "2 of 3  (n/N: other attempts)".to_string()
-            )]
+            vec![("attempt".to_string(), "2 of 3".to_string())]
         );
     }
 }
@@ -5663,9 +5221,10 @@ mod screen_tests {
         json!({"manifest": manifest(run_id, workflow), "display": display(), "live": false})
     }
 
-    /// A finished run of plan -> build -> check, each step run once.
+    /// A finished run of plan -> build -> check that went back to build once.
+    /// `skipped` is in the workflow and never ran.
     fn run_view(run_id: &str, workflow: &str) -> Value {
-        let steps: Vec<Value> = ["plan", "build", "check"]
+        let steps: Vec<Value> = ["plan", "build", "check", "build", "check"]
             .iter()
             .enumerate()
             .map(|(index, node)| {
@@ -5709,15 +5268,23 @@ mod screen_tests {
                 "nodes": {
                     "plan": {"nodeType": "agent"},
                     "build": {"nodeType": "agent"},
-                    "check": {"nodeType": "agent"}
+                    "check": {"nodeType": "agent"},
+                    "skipped": {"nodeType": "agent"}
                 },
-                "edges": [{"from": "plan", "to": "build"}, {"from": "build", "to": "check"}]
+                "edges": [
+                    {"from": "plan", "to": "build"},
+                    {"from": "build", "to": "check"},
+                    {"from": "check", "switch": {
+                        "on": "$.next",
+                        "cases": {"again": "build", "stop": "skipped"}
+                    }}
+                ]
             },
             "display": display(),
             "graphSteps": steps,
-            "graphCursor": 2,
+            "graphCursor": 4,
             "stepStart": 0,
-            "stepTotal": 3,
+            "stepTotal": 5,
             "tracePage": empty_page,
             "session": {
                 "binding": null,
@@ -5756,11 +5323,10 @@ mod screen_tests {
         let resolved = theme::ResolvedTheme {
             palette: theme::palette_with_config("catppuccin", &ThemeConfig::default()).0,
             config: ThemeConfig::default(),
-            ui: theme::UiConfig::default(),
             diagnostics: Vec::new(),
             config_path: std::env::temp_dir().join("piw-screen-tests-unused.toml"),
         };
-        let app = create_app(Provider::Remote(remote), Screen::RunList, None, resolved);
+        let app = create_app(Provider::Remote(remote), Screen::Runs, None, resolved);
         let summaries = app.provider.summaries();
         assert_eq!(summaries.len(), RUNS.len());
         (app, summaries)
@@ -5777,7 +5343,7 @@ mod screen_tests {
             app.selected_run.take(),
             visible.first().map(|summary| summary.run_id.as_str()),
             available,
-            app.screen == Screen::RunList,
+            app.screen == Screen::Runs,
         );
         let mut terminal = Terminal::new(TestBackend::new(WIDTH, HEIGHT)).unwrap();
         terminal.draw(|frame| draw(frame, app, summaries)).unwrap();
@@ -5823,73 +5389,200 @@ mod screen_tests {
         }
     }
 
-    #[test]
-    fn enter_opens_the_popup_and_l_moves_it_and_the_graph_to_the_next_stage() {
-        let (mut app, summaries) = app_on_run_list();
-        open_second_run(&mut app, &summaries);
-        assert_eq!(app.focus, Focus::Graph);
-
-        // n: the first node in reading order; Enter: its details popup.
-        press(&mut app, &summaries, KeyCode::Char('n'));
-        press(&mut app, &summaries, KeyCode::Enter);
-        let modal = app.node_modal.as_ref().expect("Enter opens the popup");
-        assert_eq!(modal.node_id, "plan");
-        assert_eq!(modal.position, (1, 3));
-
-        press(&mut app, &summaries, KeyCode::Char('l'));
-        let screen = frame(&mut app, &summaries);
-        let modal = app.node_modal.as_ref().expect("l keeps the popup open");
-        assert_eq!(modal.node_id, "build");
-        assert_eq!(modal.position, (2, 3));
-        assert_eq!(app.focused_node.as_deref(), Some("build"));
-        assert_eq!(app.replay, Some(1));
-        assert!(screen.contains("build"), "{screen}");
+    /// The stage names in the stage list, top to bottom, and the selected one.
+    fn stage_list(app: &App) -> (Vec<String>, Option<String>) {
+        (
+            app.stage_bounds
+                .iter()
+                .map(|node| node.node_id.clone())
+                .collect(),
+            app.focused_node.clone(),
+        )
     }
 
     #[test]
-    fn esc_returns_from_the_run_screen_to_the_run_list_with_the_run_selected() {
+    fn a_run_opens_on_the_stages_and_the_whole_graph_in_boxes() {
+        let (mut app, summaries) = app_on_run_list();
+        let run = open_second_run(&mut app, &summaries);
+        assert!(run.contains("┌ Stages"), "{run}");
+        assert!(run.contains("Graph (latest)"), "{run}");
+        assert!(!run.contains("Details ·"), "{run}");
+        let (stages, selected) = stage_list(&app);
+        assert_eq!(stages, ["plan", "build", "check", "skipped"]);
+        assert_eq!(selected.as_deref(), Some("plan"));
+        // Every stage has a box, fully inside the panel.
+        let (width, height) = app.graph_viewport();
+        assert_eq!(app.graph_nodes.len(), 4);
+        for node in &app.graph_nodes {
+            let (x, y) = (node.x - app.graph_offset.0, node.y - app.graph_offset.1);
+            assert!(x >= 0 && x + node.width <= width as i64, "{node:?}");
+            assert!(y >= 0 && y + node.height <= height as i64, "{node:?}");
+            assert!(node.height >= 3, "{node:?}");
+        }
+    }
+
+    #[test]
+    fn enter_opens_the_details_under_the_stages_and_leaves_the_graph_alone() {
         let (mut app, summaries) = app_on_run_list();
         open_second_run(&mut app, &summaries);
+        let (graph, offset) = (app.graph_rect, app.graph_offset);
+        for focus in [Panel::Stages, Panel::Graph] {
+            app.focus = focus;
+            press(&mut app, &summaries, KeyCode::Enter);
+            let run = frame(&mut app, &summaries);
+            assert!(run.contains("Details · step 1 of 5"), "{run}");
+            assert_eq!((app.graph_rect, app.graph_offset), (graph, offset));
+            assert_eq!(app.inspector_rect.x, app.stages_rect.x);
+            assert_eq!(app.inspector_rect.y, app.stages_rect.bottom());
+            assert_eq!(stage_list(&app).0.len(), 4);
 
-        // The popup takes the first Esc; the run screen stays.
+            press(&mut app, &summaries, KeyCode::Esc);
+            let run = frame(&mut app, &summaries);
+            assert!(!run.contains("Details ·"), "{run}");
+            assert_eq!(app.focus, focus);
+            assert_eq!(app.screen, Screen::Run);
+        }
+    }
+
+    #[test]
+    fn arrows_in_the_details_and_n_follow_the_order_the_run_took() {
+        for (focus, key) in [
+            (Panel::Details, KeyCode::Right),
+            (Panel::Stages, KeyCode::Right),
+            (Panel::Stages, KeyCode::Char('n')),
+            (Panel::Graph, KeyCode::Char('n')),
+        ] {
+            let (mut app, summaries) = app_on_run_list();
+            open_second_run(&mut app, &summaries);
+            press(&mut app, &summaries, KeyCode::Enter);
+            app.focus = focus;
+            let mut walked = vec![app.focused_node.clone().unwrap()];
+            for step in 2..=5 {
+                press(&mut app, &summaries, key);
+                let run = frame(&mut app, &summaries);
+                assert!(run.contains(&format!("step {step} of 5")), "{run}");
+                walked.push(app.focused_node.clone().unwrap());
+            }
+            assert_eq!(walked, ["plan", "build", "check", "build", "check"]);
+            // The end of the run: stay there and say so.
+            press(&mut app, &summaries, key);
+            assert_eq!(app.focused_node.as_deref(), Some("check"));
+            assert!(app.notice.is_some());
+            assert_eq!(app.replay, None);
+        }
+    }
+
+    #[test]
+    fn the_stage_list_keeps_every_stage_while_selecting_and_replaying() {
+        let (mut app, summaries) = app_on_run_list();
+        open_second_run(&mut app, &summaries);
         press(&mut app, &summaries, KeyCode::Enter);
-        assert!(app.node_modal.is_some());
-        press(&mut app, &summaries, KeyCode::Esc);
-        assert!(app.node_modal.is_none());
-        assert_eq!(app.screen, Screen::Run);
+        frame(&mut app, &summaries);
+        let (all, _) = stage_list(&app);
+        let (stages, graph) = (app.stages_rect, app.graph_rect);
+        app.focus = Panel::Stages;
+        for (key, selected) in [
+            ('j', "build"),
+            ('j', "check"),
+            ('j', "skipped"),
+            ('j', "skipped"),
+            ('k', "check"),
+        ] {
+            press(&mut app, &summaries, KeyCode::Char(key));
+            let run = frame(&mut app, &summaries);
+            assert_eq!(stage_list(&app), (all.clone(), Some(selected.to_string())));
+            assert_eq!(app.replay, None);
+            if selected == "skipped" {
+                assert!(run.contains("never ran"), "{run}");
+            }
+        }
+        // Rewind: the list and the panels stay, the selection goes along.
+        for step in [3, 2, 1, 0] {
+            press(&mut app, &summaries, KeyCode::Char('['));
+            frame(&mut app, &summaries);
+            assert_eq!(app.replay, Some(step));
+            assert_eq!(stage_list(&app).0, all);
+            assert_eq!((app.stages_rect, app.graph_rect), (stages, graph));
+        }
+        assert_eq!(app.focused_node.as_deref(), Some("plan"));
+    }
 
+    #[test]
+    fn m_and_ctrl_numbers_maximize_a_panel_and_esc_goes_back_one_level() {
+        let (mut app, summaries) = app_on_run_list();
+        open_second_run(&mut app, &summaries);
+        let ctrl = |app: &mut App, number: char| {
+            let key = KeyEvent::new(KeyCode::Char(number), KeyModifiers::CONTROL);
+            handle_key(app, &summaries, key);
+        };
+        let rects = |app: &App| {
+            [app.stages_rect, app.graph_rect, app.inspector_rect].map(|rect| rect.width)
+        };
+        press(&mut app, &summaries, KeyCode::Char('M'));
+        frame(&mut app, &summaries);
+        assert_eq!(rects(&app), [WIDTH, 0, 0]);
+        press(&mut app, &summaries, KeyCode::Tab);
+        frame(&mut app, &summaries);
+        assert_eq!(rects(&app), [0, WIDTH, 0]);
+        press(&mut app, &summaries, KeyCode::Char('M'));
+        frame(&mut app, &summaries);
+        assert_eq!(rects(&app), [56, WIDTH - 56, 0]);
+
+        ctrl(&mut app, '3');
+        let run = frame(&mut app, &summaries);
+        assert_eq!(rects(&app), [0, 0, WIDTH]);
+        assert!(run.contains("Details · step 1 of 5 · maximized"), "{run}");
+        ctrl(&mut app, '1');
+        frame(&mut app, &summaries);
+        assert_eq!(rects(&app), [WIDTH, 0, 0]);
+        ctrl(&mut app, '2');
+        frame(&mut app, &summaries);
+        assert_eq!(rects(&app), [0, WIDTH, 0]);
+        ctrl(&mut app, '2');
+        frame(&mut app, &summaries);
+        assert_eq!(rects(&app), [56, WIDTH - 56, 56]);
+
+        // Maximized, then the details, then the run.
+        ctrl(&mut app, '3');
         press(&mut app, &summaries, KeyCode::Esc);
-        assert_eq!(app.screen, Screen::RunList);
+        assert!(!app.maximized && app.details_open);
+        press(&mut app, &summaries, KeyCode::Esc);
+        assert!(!app.details_open && app.screen == Screen::Run);
+        press(&mut app, &summaries, KeyCode::Esc);
+        assert_eq!(app.screen, Screen::Runs);
         let list = frame(&mut app, &summaries);
         assert_eq!(app.selected_run.as_deref(), Some("run-b"));
-        let marked: Vec<&str> = list.lines().filter(|line| line.contains('▶')).collect();
-        assert_eq!(marked.len(), 1, "{list}");
-        assert!(marked[0].contains("beta-flow"), "{list}");
-
-        // Enter opens the same run again.
-        press(&mut app, &summaries, KeyCode::Enter);
-        assert_eq!(app.screen, Screen::Run);
-        assert_eq!(app.selected_run.as_deref(), Some("run-b"));
+        assert!(list.contains("beta-flow"), "{list}");
     }
 
     #[test]
-    fn a_run_opens_on_the_box_canvas_with_the_steps_tab() {
+    fn enter_on_a_maximized_graph_keeps_the_graph_on_screen() {
         let (mut app, summaries) = app_on_run_list();
-        assert!(!app.list_view);
-        assert_eq!(app.node_style, GraphNodeStyle::Box);
-        assert_eq!(app.tab, InspectorTab::Steps);
-
-        let run = open_second_run(&mut app, &summaries);
-        // Boxed nodes carry their attempt count; list rows do not.
-        assert!(run.contains("↻ 1"), "{run}");
-        assert!(run.contains("Steps"), "{run}");
-        assert!(!run.contains("◆ Node"), "{run}");
-
-        // z still cycles: compact canvas, then the list.
+        open_second_run(&mut app, &summaries);
         press(&mut app, &summaries, KeyCode::Char('z'));
-        assert!(!app.list_view);
-        assert_eq!(app.node_style, GraphNodeStyle::Line);
-        press(&mut app, &summaries, KeyCode::Char('z'));
-        assert!(app.list_view);
+        frame(&mut app, &summaries);
+        assert_eq!(app.graph_rect.width, WIDTH);
+        press(&mut app, &summaries, KeyCode::Enter);
+        let run = frame(&mut app, &summaries);
+        assert!(run.contains("Details · step 1 of 5"), "{run}");
+        assert_eq!(app.graph_rect.width, WIDTH - 56);
+        assert_eq!(app.graph_nodes.len(), 4);
+    }
+
+    #[test]
+    fn plus_and_minus_change_the_box_size_and_zero_fits_it_again() {
+        let (mut app, summaries) = app_on_run_list();
+        open_second_run(&mut app, &summaries);
+        let fitted = app.graph_nodes.clone();
+        press(&mut app, &summaries, KeyCode::Char('-'));
+        press(&mut app, &summaries, KeyCode::Char('-'));
+        frame(&mut app, &summaries);
+        assert!(app.graph_nodes.iter().all(|node| node.height == 1));
+        press(&mut app, &summaries, KeyCode::Char('+'));
+        frame(&mut app, &summaries);
+        assert!(app.graph_nodes.iter().all(|node| node.height == 3));
+        press(&mut app, &summaries, KeyCode::Char('0'));
+        frame(&mut app, &summaries);
+        assert_eq!(app.graph_nodes, fitted);
     }
 }
