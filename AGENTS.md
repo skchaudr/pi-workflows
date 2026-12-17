@@ -1,6 +1,11 @@
 # AGENTS.md
 
-Before finishing any change, run:
+Match the check to the files you changed.
+
+A documentation change is finished when you have read the diff and confirmed the claims, links, and
+formatting in those files.
+
+A change to code, tests, workflow definitions, or runtime behavior is finished when these pass:
 
 ```bash
 npm run check      # oxfmt check, oxlint, tsc, build, vitest with coverage (85% thresholds)
@@ -9,10 +14,12 @@ npx slophammer-ts@latest dry .
 npx slophammer-ts@latest check . --only ts.dependency-boundaries-required
 ```
 
-After the automated checks, run one real-model live E2E with an authenticated low-cost model. Use
-an exact provider and model ID. Prefer `gpt-5.6-luna` through `openai` or `openai-codex`, or
-`deepseek/deepseek-v4-flash` through `openrouter`, when available. Do not use a more expensive model
-when a low-cost model can verify the same path.
+Run one real-model live E2E when that change alters model handoff, tool use, prompts, provider
+routing, or recovery. Use an exact provider and model ID. Prefer `gpt-5.6-luna` through `openai` or
+`openai-codex`, or `deepseek/deepseek-v4-flash` through `openrouter`, when available. Use a low-cost
+model when it can verify the same path.
+
+If a check fails for a reason outside the change, report the failure and the reason. Leave it.
 
 Repository rules:
 
@@ -23,7 +30,8 @@ Repository rules:
 - Persisted structured values use camelCase fields and versioned `schema`
   identifiers. Live durable state follows `docs/SQLITE_STATE.md`.
 - Automated tests must not write outside temp directories, call real models, or perform destructive
-  actions. The required real-model live E2E is a separate manual validation run.
+  actions. A real-model live E2E is a separate manual validation run, used when the change alters a
+  path the automated checks do not exercise.
 - Do not add arbitrary limits to user-visible output. Add a limit only when a named external
   interface requires it. Document that requirement and keep the complete result available.
 - New engine features need unit tests and a section in `docs/WORKFLOWS.md`.
