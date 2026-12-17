@@ -73,6 +73,10 @@ On December 15–16 (UTC run IDs `20261216T02…`–`T03…`) on sab-air, Astra 
 - **Live review:** `20261216T030658544Z-live-review-f159c861` revised the `plan-review` demo with multiline notes and approved version 2. It found a dead `d` key and overlapping hint rows, fixed in `grok-build@8005f527`.
 - **Landing:** `grok-build` commits `473c155f`–`b09691a9`. The release build was installed on both machines.
 
+**What survived integration.** All 10 Fable files landed at their predetermined paths. At `grok-build@8005f527`, **5,108 of 5,167 generated lines (98.9%)** survived in order and **4/10 files** matched byte for byte (slices 1, 5, 6 and 10). All ten were still in use at `7ad3cd36` on December 16. Three additional files for the workbench, decisions and launch totaled **3,138 lines including tests**.
+
+Budget for integration separately and check the operator's full task. Slice 9 retained 318 of 325 lines, yet the design form collected just a name and intent before handing a prompt to the composer. The [run ledger](../skills/parallel-slices/references/runs.md) records the batch. For the per-file counts, run IDs and comparison method, see the [Grok Build handoff](https://github.com/skchaudr/grok-build/blob/a3d4b57d34e921cc292b01bbb395f997d5cb5d1d/.handoffs/005-piw-fable-slices-2026-12-16.md#what-survived-integration).
+
 Astra's own assessment of the scout gaps, verbatim:
 
 > I overstated the problem. The scouts were more capable than I gave them credit for.
