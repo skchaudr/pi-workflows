@@ -713,6 +713,29 @@ impl RemoteRuns {
             })
     }
 
+    /// A connected client that already holds these run summaries and run
+    /// views, with no server behind it. For UI tests.
+    #[cfg(test)]
+    pub(crate) fn with_data(summaries: Vec<Value>, views: Vec<(String, Value)>) -> Self {
+        let mut shared = Shared {
+            connected: true,
+            summaries,
+            ..Shared::default()
+        };
+        for (generation, (run_id, raw)) in views.into_iter().enumerate() {
+            shared
+                .raw_views
+                .insert(run_id, (1, 1, generation as u64 + 1, raw));
+        }
+        Self {
+            shared: Arc::new(Mutex::new(shared)),
+            wake: None,
+            worker: None,
+            decoded: HashMap::new(),
+            decode_states: HashMap::new(),
+        }
+    }
+
     fn wake(&self) {
         if let Some(wake) = &self.wake {
             let _ = wake.send(());
