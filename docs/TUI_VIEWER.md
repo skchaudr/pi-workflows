@@ -9,13 +9,13 @@ a recorded Pi conversation, themes, and remote viewing.
 
 The viewer uses the [incremental and virtualized viewer design](plans/2026-08-28-piw-incremental-viewer-plan.md).
 
-The run browser subscribes to small server-owned metadata views. It does not load trace, step, session, settings, or follow-up payloads. The server publishes a new bounded view only when its content changes.
+The run list subscribes to small server-owned metadata views. It does not load trace, step, session, settings, or follow-up payloads. The server publishes a new bounded view only when its content changes.
 
-Each live view keeps the server's `display` value separate from the durable workflow `state`. The run browser, current-run status, timeline, and latest graph use `display` directly. During an origin-session model turn, the latest graph presents the durable `waitingOn` node as running. Replay continues to use durable state and recorded history. `piw` does not calculate another live status.
+Each live view keeps the server's `display` value separate from the durable workflow `state`. The run list, current-run status, timeline, and latest graph use `display` directly. During an origin-session model turn, the latest graph presents the durable `waitingOn` node as running. Replay continues to use durable state and recorded history. `piw` does not calculate another live status.
 
 The selected run contains bounded pages. Step, trace, session-entry, session-event, settings, follow-up, and update pages have both a row limit and a byte budget. Replay can jump to any position. The viewer loads the page that contains that position and keeps only the current windows. A session-event page includes the replay checkpoint immediately before its first event. A compact graph projection keeps the latest attempt for each node and the taken transitions up to the replay point.
 
-Large values use server content references. `piw` fetches workflow definitions, graph history, and complete server display reasons before it publishes the related live view. It fetches other large details when the user opens them. It verifies the byte count and SHA-256 digest before it shows the complete text or JSON value. Page and content requests run outside input and drawing through the shared client protocol. A newer page selection replaces the previous request, including when the user returns to an earlier page. A failed first read leaves the run browser usable. A failed refresh keeps the last good view and marks it stale.
+Large values use server content references. `piw` fetches workflow definitions, graph history, and complete server display reasons before it publishes the related live view. It fetches other large details when the user opens them. It verifies the byte count and SHA-256 digest before it shows the complete text or JSON value. Page and content requests run outside input and drawing through the shared client protocol. A newer page selection replaces the previous request, including when the user returns to an earlier page. A failed first read leaves the run list usable. A failed refresh keeps the last good view and marks it stale.
 
 ## Snapshot decoding
 
@@ -71,9 +71,9 @@ planned follow-up and is not shipped today.
 
 ## Modes
 
-- `piw` connects to the local package-owned workflow server. If the socket is absent, it runs the installed `pi-workflows server start` command, unless `PIW_NO_AUTOSTART` is set, which reports the missing server instead of starting one.
-- `piw <runId>` opens one server-owned run view.
-- `piw <runId> --once` waits for that run, renders one complete 120 × 40 plain-text frame, and exits. It returns a nonzero status for server, protocol, missing-run, or snapshot-timeout failures.
+- `piw` opens the run list. It connects to the local package-owned workflow server. If the socket is absent, it runs the installed `pi-workflows server start` command, unless `PIW_NO_AUTOSTART` is set, which reports the missing server instead of starting one.
+- `piw <runId>` opens that run's screen. Esc goes to the run list with that run selected.
+- `piw <runId> --once` waits for that run, renders one complete 120 × 40 plain-text frame of the run screen, and exits. It returns a nonzero status for server, protocol, missing-run, or snapshot-timeout failures.
 - `piw serve [--bind 127.0.0.1:9377]` relays each WebSocket connection to one server socket over the [live client protocol](LIVE_REPLAY_PROTOCOL.md). Only loopback addresses are accepted; use an SSH tunnel for remote viewing.
 - `piw --connect ws://…` reads from another `piw serve` process.
 - `piw --theme <name>` selects a theme for this invocation.
@@ -98,49 +98,55 @@ show the shortcut.
 
 ## Layout
 
-Boxed graph cards use only their own content. Their outer width is 24 through 32 cells. Their height is 7 through 10 rows. A switch with more than three branches shows its first two branch names and a `+N branches` row. Edge labels and the inspector keep the complete branch information.
+Boxed graph cards use only their own content. Their outer width is 24 through 32 cells. Their height is 7 through 10 rows. A switch with more than three branches shows its first two branch names and a `+N branches` row. Edge labels and the details column keep the complete branch information.
 
 Ranks use the tallest card in that rank. Cards are top-aligned. Edge ports, clipping, centering, keyboard movement, and mouse hits use each card's exact bounds. The server sends one retained language-neutral graph scene per watched run. The TUI reuses that scene across status changes and turns only viewport rows and columns into Ratatui spans.
 
-The normal layout contains a run browser, graph, inspector, and two-line replay
-timeline. Short terminals use a compact one-line transport. Terminals below 100
-columns start with the run browser collapsed to a status rail; `b` toggles it.
-Drag the run browser's right border to resize it. Drag the inspector's top
-border to resize the bottom panel. PIW saves both sizes in its viewer config and
-clamps them when the terminal is smaller. A directly opened single run hides
-the browser.
+piw has two screens and shows one at a time.
 
-- **Run browser:** every run, newest first, with status, title, elapsed time,
-  and a `?` marker for a possibly interrupted run.
-- **Graph:** the complete workflow definition using the same layered layout as
-  the TypeScript renderer. Full bordered cards are the default. Every card in
-  one graph has the same width and height, fixed before layout. The exact step
-  id is centered in a header above a horizontal divider. Structured body rows
-  pair a type badge with status (`●` agent, `ƒ` compute, `!` notification, `$`
-  shell action, `*` function action, `◆` checkpoint), then attempts (`↻`) with
-  elapsed time (`◷`). Branch labels use
-  `◇`; the final reserved row carries a short detail while unbounded content
-  stays in the inspector. The outer border and header divider share the node's
-  state color on the graph background. The body background starts inside that
-  border, while the header interior uses a separate panel surface. Type badges
-  keep their semantic colors. Updates fill reserved rows without moving nodes
-  or edges.
-  Narrow terminals pan over the fixed graph. Compact line nodes remain
-  available with `z`. Start `▶` and terminal `■` markers sit outside the card.
-  Branch labels remain on edges and loops use a right-hand gutter.
-- **Inspector:** Steps (Node in the list view), Trace, Conversation, and Info tabs. Each tab is a
-  bracketed symbol button with a full-label mouse target; the selected tab uses
-  the accent surface. Steps can expand to full prompt, output, timestamps,
-  error, action data, and the settings scope and change number used by that
-  attempt. Trace can show the selected attempt, the replay-visible prefix, or
-  the full run, with expandable JSON payloads. Conversation shows live text,
-  thinking, tool-call construction, and tool execution, then switches settled
-  messages to the verbatim Pi entry. Raw records remain expandable. Info shows
-  run metadata, final output, settings scopes and change numbers, queued
-  follow-up states, capture status, counts, and integrity diagnostics.
-- **Timeline:** run status, elapsed time, replay track, playhead, position,
+- **Run list** (`piw`): every run, newest first, full width, with status,
+  workflow, title, start time, elapsed time, and a `?` marker for a possibly
+  interrupted run. Enter opens the selected run.
+- **Run screen**: only the open run. The title line names the run, its status,
+  elapsed time and start time, and `Esc: all runs`. No other run is on screen.
+  - **Steps (left):** every step of the workflow, one row each (see
+    Interaction). The pane is as wide as its widest row, at least 40 columns
+    and at most half the screen.
+  - **Details column (right):** Details, Trace, Conversation, and Info tabs.
+    Each tab is a bracketed symbol button with a full-label mouse target; the
+    selected tab uses the accent surface. Details shows the selected step at
+    the replay position: status and lead fields (attempt, duration, routing,
+    command, exit code), then the output as a readable field list, free text
+    such as an error or prompt as formatted markdown, the remaining fields,
+    and the definition last. A human-decision request shows its readable
+    presentation and choices; the machine subject stays hidden. Trace can
+    show the selected attempt, the replay-visible prefix, or the full run,
+    with expandable JSON payloads. Conversation shows live text, thinking,
+    tool-call construction, and tool execution, then switches settled messages
+    to the verbatim Pi entry. Info shows run metadata, final output, settings
+    scopes and change numbers, queued follow-up states, capture status,
+    counts, and integrity diagnostics.
+  - Below 100 columns the steps pane sits above the details column and takes
+    about 40% of the height.
+  - Enter widens the details column to the full screen; Esc narrows it.
+  - `z` shows the whole workflow graph full screen; Esc or `z` returns. The
+    run screen never shows part of the graph.
+- **Graph (`z`):** the complete workflow definition using the same layered
+  layout as the TypeScript renderer. Full bordered cards are the default
+  (`+`); `-` switches to compact line nodes. Every card in one graph has the
+  same width and height, fixed before layout. The exact step id is centered
+  in a header above a horizontal divider. Structured body rows pair a type
+  badge with status (`●` agent, `ƒ` compute, `!` notification, `$` shell
+  action, `*` function action, `◆` checkpoint), then attempts (`↻`) with
+  elapsed time (`◷`). Branch labels use `◇`; the final reserved row carries a
+  short detail while unbounded content stays in the details column. The outer
+  border and header divider share the node's state color on the graph
+  background. Updates fill reserved rows without moving nodes or edges. Large
+  graphs pan. Start `▶` and terminal `■` markers sit outside the card. Branch
+  labels remain on edges and loops use a right-hand gutter.
+- **Timeline** (run screen; the run list shows key hints): run status, elapsed time, replay track, playhead, position,
   playback controls, and speed. Every playback action uses the same bracketed
-  symbol-button style as the inspector and theme actions. The controls accept
+  symbol-button style as the details tabs and theme actions. The controls accept
   full-label mouse clicks; the track supports click and drag seeking.
 
 ## State presentation
@@ -203,10 +209,6 @@ light_name = "catppuccin-latte"
 # canvas_bg = "#1e1e2e"
 # node_bg = "#313244"
 # accent = "#89b4fa"
-
-[ui]
-# sidebar_width = 34
-# inspector_height = 16
 ```
 
 `PIW_THEME` overrides the config file and `--theme` overrides both. Custom
@@ -267,53 +269,47 @@ The server resolves expanded prompt and output fields from durable content. Loca
   `{`/`}` change speed. Active runs also show Live; `G` and `L` are its
   keyboard shortcuts. The timeline always names the step (`step 4/18`), and
   adds the event (`· event 41/210`) when replay stands on a recorded event.
-- Focus: Tab cycles Runs (when shown) → Graph → Inspector; Shift+Tab cycles backwards. Click the full `[symbol Tab]`
-  buttons, or use `t` or `1`–`4`, to change inspector tabs.
-- Graph list view (default): the graph pane shows one row per node in
-  topological order (layout rank, then the order inside the rank). A row shows
-  a fan-out connector for nodes that share a rank, the status glyph, the node
-  id, the type, the attempt count when the node ran more than once, and the
-  duration. Switch branches, fan-out, and loop edges (`↺`) show as
-  `[label] → target` on the node row, after `if <value>:` for a switch, or as indented rows when the pane is too
-  narrow. A taken edge has a `✓` mark. Nodes that never ran in a finished run
-  show `⊘` (never ran). The title bar carries a symbol key when the pane is wide
-  enough, and the help screen lists every symbol. The graph pane shrinks to
-  the list so the inspector gets the rest of the height, unless the split was
-  resized by hand.
-  The row order depends only on the definition, so replay and live updates
-  never reorder rows. `j`/`k` move down/up the list, PageUp/PageDown move 10
-  rows, and `h`/`l` jump to the upstream/downstream node along an edge (taken
-  edges first). `/` opens a prompt on the footer line: typing selects the
-  first node whose id contains the text (an exact id wins), Enter keeps the
-  selection, and Escape closes the prompt. `r` moves replay to the moment the
-  selected node's shown attempt finished (its first attempt when it has not
-  run at the replay position) and turns follow on. With the Runs pane shown, `/`
-  filters runs instead unless the graph pane has focus. Selecting a node,
-  by key or click, never moves the replay position: the first inspector tab,
-  Node, shows the selected node's details at the replay position (status,
-  attempt when the node ran more than once, with the `n`/`N` hint, timing, routing, then the output and prompt as plain text, with
-  timestamps, ids and the definition below them), and Trace
-  and Conversation follow the same attempt. `n`/`N` choose which attempt the
-  inspector shows. While follow is on, the selection tracks the replay
-  position; selecting a node turns follow off, and `[`/`]`, `G`, or `f` turn
-  it back on. `z` switches to the canvas views.
-- Graph canvas views: arrows or `hjkl` move to the nearest node in that direction, `n`/`N`
-  cycle nodes in reading order, and Enter opens a details popup for
-  the node (status, timing, edges, definition, prompt, output). In the popup,
-  Left/Right or `h`/`l` step to the previous/next executed step (repeat attempts included; nodes that never ran are skipped), `j`/`k` scroll, and
-  Escape closes. Below 100 columns or 30 rows the popup fills the screen bar a
-  one-cell margin. Enter opens the same popup from the Runs pane. Keyboard moves may jump the replay forward to the node. Moving
-  turns follow off and scrolls the node into view; a node that has run also
-  shows its latest visible attempt. Shift+arrows pan, `0` resets, `f` toggles
-  centered follow, and `z`, `+`, or `-` cycles list → boxed canvas → compact
-  canvas → list.
-  Clicking a node selects its latest visible attempt. Dragging inside the
-  graph pans.
-- Browser: `b` expands or collapses it. Up/Down or `j`/`k` selects a run. `/`
+- Screens: Esc closes the widened details or the graph first, then leaves
+  the run screen for the run list, which keeps the run selected. Esc on the
+  run list does nothing; `q` quits.
+- Run list: Up/Down or `j`/`k` selects a run, PageUp/PageDown move 10 runs,
+  Home/`g` and End/`G` go to the first and last run, and Enter, Right or `l`
+  opens it. A click selects a run; a click on the selected run opens it. `/`
   filters runs by id, workflow, title, or status (space-separated terms must
   all match; Enter keeps the filter, Escape clears it) and `a` toggles
-  active-only. The title shows `shown/total` while a filter is on. Drag its
-  right border to resize it.
+  active-only. The title shows `shown/total` while a filter is on.
+- Focus: Tab moves focus between the steps and the details column. `t` or
+  `1`–`4`, or a click on a `[symbol Tab]` button, change the details tab.
+- Steps: one row per node in topological order (layout rank, then the order
+  inside the rank). A row shows a fan-out connector for nodes that share a
+  rank, the status glyph, the node id, the type, the attempt count when the
+  node ran more than once, and the duration. Switch branches, fan-out, and
+  loop edges (`↺`) show as `[label] → target` on the node row, after
+  `if <value>:` for a switch, or as indented rows when the pane is too narrow.
+  A taken edge has a `✓` mark. Nodes that never ran in a finished run show
+  `⊘` (never ran). The row order depends only on the definition, so replay
+  and live updates never reorder rows. `j`/`k` move down/up the list,
+  PageUp/PageDown move 10 rows, and `h`/`l` jump to the upstream/downstream
+  node along an edge (taken edges first). `/` opens a prompt on the footer
+  line: typing selects the first step whose id contains the text (an exact
+  id wins), Enter keeps the selection, and Escape closes the prompt. `n`/`N`
+  choose which attempt the details column shows. `r` moves replay to the
+  moment the selected step's shown attempt finished (its first attempt when
+  it has not run at the replay position) and turns follow on. Selecting a
+  step, by key or click, never moves the replay position. While follow is
+  on, the selection tracks the replay position; selecting a step turns follow
+  off, and `[`/`]`, `G`, or `f` turn it back on. Enter widens the details.
+- Details column (focused or widened): `j`/`k` scroll Details and Info and
+  move the selection in Trace and Conversation. Ctrl-d/Ctrl-u scroll half a
+  page and PageUp/PageDown a page. Enter widens Details and Info and expands
+  the selected trace payload or conversation entry. In Trace, `v` changes
+  scope. In Info, `<` and `>` load the previous or next settings, follow-up,
+  and current-update pages.
+- Graph (`z`): arrows or `hjkl` move to the nearest node in that direction,
+  `n`/`N` cycle nodes in reading order, and the selection is the same as in
+  the steps list. Shift+arrows pan, `0` resets, and `f` toggles centered
+  follow. Clicking a node selects it. Dragging pans. Enter, Esc or `z` return
+  to the run screen.
 - Run control: `p` pauses or resumes the selected run and `x` cancels it after
   a y/N prompt, when the server offers that control. The outcome appears in the
   footer.
@@ -321,8 +317,6 @@ The server resolves expanded prompt and output fields from durable content. Loca
   appears when several match its Pi session), `e` opens a file workflow source
   in `$VISUAL`/`$EDITOR`, and `y` copies the run id to the clipboard (OSC 52).
 - `?` shows every key binding.
-- Inspector: Enter expands the selected step, trace payload, or conversation
-  entry. In Trace, `v` changes scope. In Info, `<` and `>` load the previous or next settings, follow-up, and current-update pages. Page Up/Down scrolls long content. Drag its top border to resize the bottom panel.
 - Theme: `,` opens the picker; arrows or `j`/`k` preview. Click `[✓ Apply]` or
   `[× Cancel]`; Enter and Escape remain the keyboard equivalents.
 - `q` or Ctrl-C quits.

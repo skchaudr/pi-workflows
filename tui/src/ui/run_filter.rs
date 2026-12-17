@@ -83,7 +83,7 @@ impl RunFilter {
 
     pub fn title(&self, shown: usize, total: usize) -> String {
         if !self.is_filtering() {
-            return format!(" Runs ({total}) ↔ ");
+            return format!(" Runs ({total}) ");
         }
         let mut s = format!(" Runs {shown}/{total}");
         let trimmed = self.text.trim();
@@ -94,7 +94,7 @@ impl RunFilter {
         if self.active_only {
             s.push_str(" · active");
         }
-        s.push_str(" ↔ ");
+        s.push(' ');
         s
     }
 }
@@ -372,20 +372,20 @@ mod tests {
     fn title_formats_default_and_filtered_states() {
         let mut filter = RunFilter::new();
         assert!(!filter.is_filtering());
-        assert_eq!(filter.title(41, 41), " Runs (41) ↔ ");
+        assert_eq!(filter.title(41, 41), " Runs (41) ");
 
         filter.text = "landing paused".to_string();
         assert!(filter.is_filtering());
-        assert_eq!(filter.title(3, 41), " Runs 3/41 · /landing paused ↔ ");
+        assert_eq!(filter.title(3, 41), " Runs 3/41 · /landing paused ");
 
         filter.toggle_active();
         assert_eq!(
             filter.title(3, 41),
-            " Runs 3/41 · /landing paused · active ↔ "
+            " Runs 3/41 · /landing paused · active "
         );
 
         filter.text.clear();
         assert!(filter.is_filtering());
-        assert_eq!(filter.title(10, 41), " Runs 10/41 · active ↔ ");
+        assert_eq!(filter.title(10, 41), " Runs 10/41 · active ");
     }
 }
