@@ -79,7 +79,7 @@ pub const BINDINGS: &[Binding] = &[
     Binding {
         group: "Run screen",
         keys: "Enter",
-        action: "widen the details column to the full screen",
+        action: "show the details full screen (Esc: back)",
     },
     Binding {
         group: "Run screen",
@@ -141,7 +141,7 @@ pub const BINDINGS: &[Binding] = &[
     Binding {
         group: "Details",
         keys: "Enter",
-        action: "Details: widen or narrow; Trace, Conversation: expand the item",
+        action: "Details: full screen or back; Trace, Conversation: expand the item",
     },
     Binding {
         group: "Details",

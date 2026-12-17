@@ -2802,7 +2802,7 @@ fn draw_run_screen(
             (
                 format!(" Steps {position} "),
                 if focus == Focus::Steps {
-                    " j/k step · / find · n/N attempt · r replay · Enter widen · z graph "
+                    " j/k step · / find · n/N attempt · r replay · Enter full screen · z graph "
                 } else {
                     " Tab: steps "
                 },
@@ -2850,9 +2850,9 @@ fn draw_run_screen(
     if inspector_rect.width > 0 && inspector_rect.height > 0 {
         let details_focused = run_view == RunView::Details || focus == Focus::Details;
         let title = match (run_view, details_focused) {
-            (RunView::Details, _) => " Esc: narrow · t or 1-4: tab ".to_string(),
-            (_, true) => " Enter: widen · Tab: steps · t or 1-4: tab ".to_string(),
-            (_, false) => " Tab: details · Enter: widen ".to_string(),
+            (RunView::Details, _) => " Esc: back · t or 1-4: tab ".to_string(),
+            (_, true) => " Enter: full screen · Tab: steps · t or 1-4: tab ".to_string(),
+            (_, false) => " Tab: details · Enter: full screen ".to_string(),
         };
         let inspector_block = Block::default()
             .borders(Borders::ALL)
@@ -2966,7 +2966,7 @@ fn draw_run_screen(
             let how = if run_view == RunView::Details || details_focused {
                 "j/k scroll"
             } else {
-                "Enter: widen"
+                "Enter: full screen"
             };
             let label = format!(" ↓ {below} more · {how} ");
             let label_width = unicode_width::UnicodeWidthStr::width(label.as_str()) as u16;

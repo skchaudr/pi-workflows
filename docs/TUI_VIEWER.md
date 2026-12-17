@@ -128,7 +128,7 @@ piw has two screens and shows one at a time.
     counts, and integrity diagnostics.
   - Below 100 columns the steps pane sits above the details column and takes
     about 40% of the height.
-  - Enter widens the details column to the full screen; Esc narrows it.
+  - Enter shows the details full screen; Esc goes back.
   - `z` shows the whole workflow graph full screen; Esc or `z` returns. The
     run screen never shows part of the graph.
 - **Graph (`z`):** the complete workflow definition using the same layered
@@ -269,7 +269,7 @@ The server resolves expanded prompt and output fields from durable content. Loca
   `{`/`}` change speed. Active runs also show Live; `G` and `L` are its
   keyboard shortcuts. The timeline always names the step (`step 4/18`), and
   adds the event (`· event 41/210`) when replay stands on a recorded event.
-- Screens: Esc closes the widened details or the graph first, then leaves
+- Screens: Esc closes the full-screen details or the graph first, then leaves
   the run screen for the run list, which keeps the run selected. Esc on the
   run list does nothing; `q` quits.
 - Run list: Up/Down or `j`/`k` selects a run, PageUp/PageDown move 10 runs,
@@ -298,10 +298,10 @@ The server resolves expanded prompt and output fields from durable content. Loca
   it has not run at the replay position) and turns follow on. Selecting a
   step, by key or click, never moves the replay position. While follow is
   on, the selection tracks the replay position; selecting a step turns follow
-  off, and `[`/`]`, `G`, or `f` turn it back on. Enter widens the details.
-- Details column (focused or widened): `j`/`k` scroll Details and Info and
+  off, and `[`/`]`, `G`, or `f` turn it back on. Enter shows the details full screen.
+- Details column (focused or full screen): `j`/`k` scroll Details and Info and
   move the selection in Trace and Conversation. Ctrl-d/Ctrl-u scroll half a
-  page and PageUp/PageDown a page. Enter widens Details and Info and expands
+  page and PageUp/PageDown a page. Enter shows Details and Info full screen and expands
   the selected trace payload or conversation entry. In Trace, `v` changes
   scope. In Info, `<` and `>` load the previous or next settings, follow-up,
   and current-update pages.

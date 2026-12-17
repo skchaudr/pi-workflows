@@ -320,7 +320,7 @@ fn row_cells(run: &RunSummary, now_ms: i64, palette: &Palette) -> RowCells {
 
 fn status_word(status: RunStatus) -> &'static str {
     match status {
-        RunStatus::Completed => "done",
+        RunStatus::Completed => "completed",
         RunStatus::Running => "running",
         RunStatus::Failed => "failed",
         RunStatus::Cancelled => "cancelled",
@@ -594,7 +594,7 @@ mod tests {
         let running = find_row(&buffer, "bbbb2222").expect("running row");
         assert_eq!((done, failed, running), (2, 3, 4));
         let done_text = line(&buffer, done);
-        assert!(done_text.contains("✓ done"), "{done_text}");
+        assert!(done_text.contains("✓ completed"), "{done_text}");
         assert!(done_text.contains("Fix login"), "{done_text}");
         assert!(done_text.contains("build-check"), "{done_text}");
         assert!(done_text.contains("2m05s"), "{done_text}");
