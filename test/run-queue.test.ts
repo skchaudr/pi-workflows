@@ -52,7 +52,99 @@ function runPreparation() {
   };
 }
 
+type StepFixture = { nodeId: string; attemptNumber: number; status: string };
+
+/** Write executed steps for a run, inserting step rows out of order on purpose. */
+function recordSteps(store: WorkflowRunQueueStore, runId: string, steps: StepFixture[]): void {
+  const connection = store.state.connection;
+  steps.forEach((step, index) => {
+    connection
+      .prepare(
+        `INSERT INTO node_attempts(attempt_id, run_id, node_id, attempt_number, node_type, status,
+         created_at, updated_at) VALUES (?, ?, ?, ?, 'compute', ?, 1000, 1000)`,
+      )
+      .run(`${runId}-attempt-${index}`, runId, step.nodeId, step.attemptNumber, step.status);
+  });
+  const order = steps.map((_, index) => index).reverse();
+  for (const index of order) {
+    connection
+      .prepare("INSERT INTO run_steps(run_id, step_index, attempt_id) VALUES (?, ?, ?)")
+      .run(runId, index, `${runId}-attempt-${index}`);
+  }
+}
+
 describe("workflow run queue in canonical SQLite", () => {
+  it("summarizes the steps of every listed run in one grouped read", async () => {
+    const { store } = await setup();
+    try {
+      for (const runId of ["run-empty", "run-loop", "run-failed"]) {
+        store.reserveWorkflowRun({ ...runPreparation(), runId, originSessionId: runId });
+      }
+      recordSteps(store, "run-loop", [
+        { nodeId: "draft", attemptNumber: 1, status: "completed" },
+        { nodeId: "review", attemptNumber: 1, status: "failed" },
+        { nodeId: "draft", attemptNumber: 2, status: "completed" },
+        { nodeId: "review", attemptNumber: 2, status: "completed" },
+        { nodeId: "publish", attemptNumber: 1, status: "waiting" },
+      ]);
+      recordSteps(store, "run-failed", [
+        { nodeId: "build", attemptNumber: 1, status: "completed" },
+        { nodeId: "test", attemptNumber: 1, status: "timed_out" },
+      ]);
+      const defined = Object.keys(snapshot.nodes).length;
+
+      const summaries = store.workflowRunStepSummaries(["run-empty", "run-loop", "run-failed"]);
+
+      expect(summaries.get("run-empty")).toEqual({
+        total: 0,
+        nodesRun: 0,
+        definedNodes: defined,
+        reruns: 0,
+        failed: 0,
+        lastNodeId: null,
+        statuses: [],
+      });
+      // A loop counts every attempt, and statuses follow step order, not insertion order.
+      expect(summaries.get("run-loop")).toEqual({
+        total: 5,
+        nodesRun: 3,
+        definedNodes: defined,
+        reruns: 2,
+        failed: 1,
+        lastNodeId: "publish",
+        statuses: ["completed", "failed", "completed", "completed", "waiting"],
+      });
+      expect(summaries.get("run-failed")).toMatchObject({
+        total: 2,
+        nodesRun: 2,
+        reruns: 0,
+        failed: 1,
+        lastNodeId: "test",
+        statuses: ["completed", "timed_out"],
+      });
+      expect(store.workflowRunStepSummaries([]).size).toBe(0);
+    } finally {
+      store.close();
+    }
+  });
+
+  it("reports an unreadable definition as null and keeps the other facts", async () => {
+    const { store } = await setup();
+    try {
+      reserve(store, "run-broken");
+      const textHash = store.state.putText("not a definition", 1000);
+      store.state.connection
+        .prepare("UPDATE workflow_definitions SET definition_hash = ?")
+        .run(textHash);
+      expect(store.workflowRunStepSummaries(["run-broken"]).get("run-broken")).toMatchObject({
+        total: 0,
+        definedNodes: null,
+      });
+    } finally {
+      store.close();
+    }
+  });
+
   it("distinguishes normal admission phases from terminal queue contradictions", async () => {
     const { store } = await setup();
     try {

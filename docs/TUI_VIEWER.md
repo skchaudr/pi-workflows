@@ -9,7 +9,7 @@ a recorded Pi conversation, themes, and remote viewing.
 
 The viewer uses the [incremental and virtualized viewer design](plans/2026-08-28-piw-incremental-viewer-plan.md).
 
-The run list subscribes to small server-owned metadata views. It does not load trace, step, session, settings, or follow-up payloads. The server publishes a new bounded view only when its content changes.
+The run list subscribes to small server-owned metadata views. Each row carries the server's step shape for that run (counts, the last step, and each step's status). It does not load trace, step contents, session, settings, or follow-up payloads. The server publishes a new bounded view only when its content changes.
 
 Each live view keeps the server's `display` value separate from the durable workflow `state`. The run list, current-run status, timeline, and latest graph use `display` directly. During an origin-session model turn, the latest graph presents the durable `waitingOn` node as running. Replay continues to use durable state and recorded history. `piw` does not calculate another live status.
 
@@ -106,7 +106,14 @@ piw has two screens and shows one at a time.
 
 - **Run list** (`piw`): every run, newest first, full width, with status,
   workflow, title, start time, elapsed time, and a `?` marker for a possibly
-  interrupted run. Enter opens the selected run.
+  interrupted run. Each row also shows the run's shape: `steps` (workflow
+  steps that ran, of the steps in its definition, such as `6/8`), `reruns`
+  (runs of a step after its first), `failed` (runs of a step that failed or
+  timed out), `last step` (the step that ran last or runs now), and one
+  glyph per run of a step, in order, with the step list's glyphs and colours.
+  A longer history ends with `+N`. Narrow terminals drop the history first,
+  then the run id, "ago", the last step, reruns and failures, and the start
+  time. Enter opens the selected run.
 - **Run screen**: only the open run. The title line names the run, its status,
   elapsed time and start time, and `Esc: all runs`. No other run is on screen.
   - **Steps (left):** every step of the workflow, one row each (see

@@ -20,6 +20,7 @@ export {
   type WorkflowDisplay,
   type WorkflowDisplayControl,
   type WorkflowDisplayStatus,
+  type WorkflowRunSteps,
   type WorkflowRunSummary,
   type WorkflowRunView,
   type WorkflowSessionView,

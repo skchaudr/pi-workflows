@@ -9,6 +9,7 @@ import {
   type WorkflowDisplayStatus,
   type WorkflowRunListPage,
   type WorkflowRunQueueView,
+  type WorkflowRunSteps,
   type WorkflowRunSummary,
   type WorkflowRunView,
   type WorkflowSessionMessage,
@@ -151,6 +152,7 @@ export class ServerViewStore {
         return cached.page;
       }
       const loaded = this.queue.listWorkflowRunViews({ offset: cursor, limit: pageSize });
+      const steps = this.queue.workflowRunStepSummaries(loaded.runs.map((run) => run.runId));
       const summaries = loaded.runs.map((run) => {
         const display = this.projectDisplay(
           run.runId,
@@ -172,6 +174,7 @@ export class ServerViewStore {
           manifest: manifest(run, display.status),
           live: display.status === "running" || display.status === "waiting",
           possiblyInterrupted: run.status === "parked" && display.status !== "paused",
+          steps: requireRunSteps(steps, run.runId),
         } satisfies WorkflowRunSummary;
       });
       const items = byteBoundedForwardPage(summaries, (summary) => toJson(summary)).map(
@@ -2069,6 +2072,14 @@ function clampCursor(cursor: number, total: number): number {
 /** Text one session node row may carry, bounded by the client frame budget. */
 function boundNodeText(value: string | null): string | null {
   return value === null ? null : boundSessionText(value);
+}
+
+/** The step shape the queue computed for `runId`; every listed run has one. */
+function requireRunSteps(steps: Map<string, WorkflowRunSteps>, runId: string): WorkflowRunSteps {
+  const found = steps.get(runId);
+  /* istanbul ignore if -- the queue returns an entry for every requested run */
+  if (found === undefined) throw new Error(`Workflow run steps are missing: ${runId}`);
+  return found;
 }
 
 /** Free-form session text, bounded for the single frame budget. */

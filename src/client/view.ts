@@ -121,6 +121,24 @@ export type WorkflowRunListPage = {
   items: WorkflowRunSummary[];
 };
 
+/** Shape and size of one run's executed steps. */
+export type WorkflowRunSteps = {
+  /** Rows in the run's step history: every executed attempt, loops counted each time. */
+  total: number;
+  /** Distinct nodes among those attempts. */
+  nodesRun: number;
+  /** Node count of the run's workflow definition; null when it cannot be read. */
+  definedNodes: number | null;
+  /** Attempts with an attempt number above 1. */
+  reruns: number;
+  /** Attempts that ended failed or timed out. */
+  failed: number;
+  /** Node id of the latest step; null when no step ran. */
+  lastNodeId: string | null;
+  /** Attempt status of every step, in step order. */
+  statuses: string[];
+};
+
 export type WorkflowRunSummary = {
   runId: string;
   workflowName: string;
@@ -131,6 +149,7 @@ export type WorkflowRunSummary = {
   manifest: JsonValue;
   live: boolean;
   possiblyInterrupted: boolean;
+  steps: WorkflowRunSteps;
 };
 
 export type ClientInteractiveRequest = {

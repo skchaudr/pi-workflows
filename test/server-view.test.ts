@@ -1091,6 +1091,74 @@ describe("current session state", () => {
     state.close();
   }, 60_000);
 
+  it("carries step shape in the run list and changes its revision when a step lands", async () => {
+    const projectPath = await makeTempDir("list-steps-project");
+    const databasePath = path.join(await makeTempDir("list-steps-state"), "state.sqlite");
+    const state = new StateDatabase({ filePath: databasePath });
+    const queue = new WorkflowRunQueueStore(databasePath, { state, projectPath });
+    const serverState = new ServerStateStore(databasePath, { state });
+    const workflow = compileWorkflowDefinition(rawWorkflow);
+    const snapshot = createDefinitionSnapshot(workflow);
+    claimTestRun(queue, {
+      runId: "steps-run",
+      workflowName: workflow.name,
+      workflowSourceRef: "builtin:echo",
+      workflowSource: {
+        root: { kind: "builtin", id: "echo", revision: "test" },
+        mounted: [],
+      },
+      definitionDigest: createHash("sha256").update(canonicalJson(snapshot)).digest("hex"),
+      definitionSnapshot: snapshot,
+      input: { task: "steps" },
+      runnerId: "steps",
+      claimToken: "claim-steps",
+      leaseMs: 60_000,
+      originSessionId: "session-steps",
+    });
+    const runs = new WorkflowRunStore(databasePath, {
+      state,
+      authorityProvider: () => queue.workflowRunAuthority("steps-run", "claim-steps"),
+    });
+    const views = new ServerViewStore(
+      state,
+      queue,
+      serverState,
+      runs,
+      () => false,
+      () => false,
+    );
+    const before = views.list();
+    expect(before.items[0]?.steps).toEqual({
+      total: 0,
+      nodesRun: 0,
+      definedNodes: 1,
+      reruns: 0,
+      failed: 0,
+      lastNodeId: null,
+      statuses: [],
+    });
+
+    await new WorkflowEngine({
+      store: runs,
+      executor: new ScriptedExecutor().respond("reply", { output: { reply: "done" } }),
+    }).run(workflow, { task: "steps" }, { runId: "steps-run" });
+
+    // The step rows land in a revision-bumping transaction, so the cached page is
+    // replaced without a separate step signal.
+    const after = views.list();
+    expect(after.revision).not.toBe(before.revision);
+    expect(after.items[0]?.steps).toEqual({
+      total: 1,
+      nodesRun: 1,
+      definedNodes: 1,
+      reruns: 0,
+      failed: 0,
+      lastNodeId: "reply",
+      statuses: ["completed"],
+    });
+    state.close();
+  });
+
   it("keeps a run list frame inside the client limit when one name is very long", async () => {
     const projectPath = await makeTempDir("long-name-project");
     const databasePath = path.join(await makeTempDir("long-name-state"), "state.sqlite");

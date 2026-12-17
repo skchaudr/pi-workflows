@@ -207,6 +207,7 @@ mod tests {
             finished_at: None,
             live: !status.is_terminal(),
             possibly_interrupted: false,
+            steps: None,
         }
     }
 

@@ -71,6 +71,24 @@ export type WorkflowRunQueueViewRecord = {
   finishedAt: string | null;
 };
 
+/** Shape and size of one run's executed steps, for the run list. */
+export type WorkflowRunStepSummary = {
+  /** Rows in `run_steps`: every executed attempt, loops counted each time. */
+  total: number;
+  /** Distinct node ids among those attempts. */
+  nodesRun: number;
+  /** Node count of the run's workflow definition; null when it cannot be read. */
+  definedNodes: number | null;
+  /** Attempts with an attempt number above 1. */
+  reruns: number;
+  /** Attempts that ended failed or timed out. */
+  failed: number;
+  /** Node id of the highest step index; null when no step ran. */
+  lastNodeId: string | null;
+  /** Attempt status of every step, in step order. */
+  statuses: string[];
+};
+
 export type WorkflowRunQueueRecord = {
   runId: string;
   workflowName: string;
@@ -287,6 +305,50 @@ function workflowRunViewRecord(row: WorkflowRunViewRow): WorkflowRunQueueViewRec
     startedAt: row.startedAt === null ? null : new Date(row.startedAt).toISOString(),
     finishedAt: row.finishedAt === null ? null : new Date(row.finishedAt).toISOString(),
   };
+}
+
+type RunStepFactRow = {
+  runId: string;
+  nodeId: string;
+  attemptNumber: number;
+  status: string;
+};
+
+function emptyStepSummary(definedNodes: number | null): WorkflowRunStepSummary {
+  return {
+    total: 0,
+    nodesRun: 0,
+    definedNodes,
+    reruns: 0,
+    failed: 0,
+    lastNodeId: null,
+    statuses: [],
+  };
+}
+
+function addStepFact(summary: WorkflowRunStepSummary, row: RunStepFactRow, nodesRun: number): void {
+  summary.total += 1;
+  summary.nodesRun = nodesRun;
+  if (row.attemptNumber > 1) summary.reruns += 1;
+  if (row.status === "failed" || row.status === "timed_out") summary.failed += 1;
+  summary.lastNodeId = row.nodeId;
+  summary.statuses.push(row.status);
+}
+
+function isRunStepFactRow(value: unknown): value is RunStepFactRow {
+  return (
+    isRecord(value) &&
+    typeof value.runId === "string" &&
+    typeof value.nodeId === "string" &&
+    typeof value.attemptNumber === "number" &&
+    typeof value.status === "string"
+  );
+}
+
+function isRunDefinitionRow(value: unknown): value is { runId: string; definitionHash: Buffer } {
+  return (
+    isRecord(value) && typeof value.runId === "string" && Buffer.isBuffer(value.definitionHash)
+  );
 }
 
 function isWorkflowRunViewRow(value: unknown): value is WorkflowRunViewRow {
@@ -703,6 +765,72 @@ export class WorkflowRunQueueStore extends ProjectStore {
       options.offset,
     ]);
     return { ...current, runs: rows.map(workflowRunViewRecord) };
+  }
+
+  /**
+   * Step shape for the given runs from one grouped read of `run_steps` and
+   * `node_attempts`, plus one definition read per distinct definition. Every
+   * requested run id has an entry, with zero steps when the run has not started.
+   */
+  workflowRunStepSummaries(runIds: string[]): Map<string, WorkflowRunStepSummary> {
+    const summaries = new Map<string, WorkflowRunStepSummary>();
+    if (runIds.length === 0) return summaries;
+    const definedNodes = this.definedNodeCounts(runIds);
+    const marks = runIds.map(() => "?").join(", ");
+    const rows = this.state.connection
+      .prepare(
+        `SELECT s.run_id AS runId, a.node_id AS nodeId, a.attempt_number AS attemptNumber,
+                a.status
+         FROM run_steps s JOIN node_attempts a ON a.attempt_id = s.attempt_id
+         WHERE s.run_id IN (${marks}) ORDER BY s.run_id, s.step_index`,
+      )
+      .all(...runIds)
+      .filter(isRunStepFactRow);
+    const nodes = new Map<string, Set<string>>();
+    for (const runId of runIds) {
+      summaries.set(runId, emptyStepSummary(definedNodes.get(runId) ?? null));
+      nodes.set(runId, new Set());
+    }
+    for (const row of rows) {
+      const summary = summaries.get(row.runId);
+      const seen = nodes.get(row.runId);
+      /* istanbul ignore if -- the query only returns requested run ids */
+      if (summary === undefined || seen === undefined) continue;
+      seen.add(row.nodeId);
+      addStepFact(summary, row, seen.size);
+    }
+    return summaries;
+  }
+
+  private definedNodeCounts(runIds: string[]): Map<string, number> {
+    const rows = this.state.connection
+      .prepare(
+        `SELECT r.run_id AS runId, d.definition_hash AS definitionHash
+         FROM runs r JOIN workflow_definitions d ON d.definition_digest = r.definition_digest
+         WHERE r.run_id IN (${runIds.map(() => "?").join(", ")})`,
+      )
+      .all(...runIds)
+      .filter(isRunDefinitionRow);
+    const counts = new Map<string, number>();
+    const byHash = new Map<string, number | null>();
+    for (const row of rows) {
+      const key = row.definitionHash.toString("hex");
+      if (!byHash.has(key)) byHash.set(key, this.definitionNodeCount(row.definitionHash));
+      const count = byHash.get(key);
+      if (count !== null && count !== undefined) counts.set(row.runId, count);
+    }
+    return counts;
+  }
+
+  private definitionNodeCount(hash: Buffer): number | null {
+    try {
+      const definition = this.state.readJson(hash);
+      return isRecord(definition) && isRecord(definition.nodes)
+        ? Object.keys(definition.nodes).length
+        : null;
+    } catch {
+      return null;
+    }
   }
 
   workflowRunProjectPath(runId: string): string | undefined {

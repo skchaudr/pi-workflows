@@ -77,6 +77,29 @@ pub struct RunSummary {
     pub finished_at: Option<String>,
     pub live: bool,
     pub possibly_interrupted: bool,
+    /// The run's shape, sent by the server with each run list page.
+    pub steps: Option<RunSteps>,
+}
+
+/// The shape and size of one run: how many workflow steps ran, how often
+/// they ran again, and how each run of a step ended, in order.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunSteps {
+    /// Every run of a step, a loop counting each time.
+    pub total: u64,
+    /// Distinct steps that ran at least once.
+    pub nodes_run: u64,
+    /// Steps in the workflow definition, when the server could read it.
+    pub defined_nodes: Option<u64>,
+    /// Runs of a step after its first.
+    pub reruns: u64,
+    /// Runs of a step that failed or timed out.
+    pub failed: u64,
+    /// The step that ran last, or runs now.
+    pub last_node_id: Option<String>,
+    /// How each run of a step ended, in order.
+    pub statuses: Vec<String>,
 }
 
 /// Borrowed view of one run, identical for local and remote providers.
@@ -155,6 +178,9 @@ fn parse_run_summary(summary: &Value) -> Option<RunSummary> {
             .get("possiblyInterrupted")
             .and_then(Value::as_bool)
             .unwrap_or(false),
+        steps: summary
+            .get("steps")
+            .and_then(|steps| serde_json::from_value(steps.clone()).ok()),
     })
 }
 
