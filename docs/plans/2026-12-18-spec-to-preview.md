@@ -11,10 +11,10 @@ The [December 17 Grok Build audit](https://github.com/skchaudr/grok-build/blob/7
 ## Run
 
 1. **Prepare.** Start once with the repository, base revision, preview branch, approved reference, source files, checks and browser scenarios. For this pilot, branch `feat/estimator-rework` from `f1a7f638`. Read the [spec](https://github.com/skchaudr/aqua-stone-studio/blob/f1a7f6380b0c64e4fe19cd4ef9a152a185a47bb6/docs/specs/2026-12-18-estimator-rework.md), [mockup](https://github.com/skchaudr/aqua-stone-studio/blob/f1a7f6380b0c64e4fe19cd4ef9a152a185a47bb6/docs/specs/2026-12-18-estimator-rework-mockup.html), component, tests, pricing, maintenance and project data directly. Skip scouting.
-2. **Generate and apply.** Give Fable the assembled context through ACPX. Request exact replacements for `ProjectEstimator.tsx` and its tests, plus the complete new `src/data/estimatorCopy.ts`. PIW applies the return together. Keep prices in the existing pricing sources and photos in project data. The mockup wins on presentation, including **Start over** beside **Book a Consultation** and the header close button. Omit the demo controls.
+2. **Generate and apply.** Give Fable the assembled context through ACPX. Request the complete source for `ProjectEstimator.tsx`, `ProjectEstimator.test.tsx` and `src/data/estimatorCopy.ts`. PIW writes each file directly. Keep prices in the existing pricing sources and photos in project data. The mockup wins on presentation, including **Start over** beside **Book a Consultation** and the header close button. Omit the demo controls.
 3. **Check.** Run `npx vitest run`, `npm run lint` and `npm run build` concurrently inside one PIW action. As soon as the build succeeds, serve it locally and run the Playwright scenarios below.
-4. **Review.** Give a fresh vision model paired reference and implementation screenshots in one request. Ask for a pass or concrete differences by screen, viewport and expected appearance. Keep the image pairs for inspection.
-5. **Preview.** After checks and review pass, commit with co-authorship and push the feature branch. Resolve the Vercel preview for that commit, repeat the browser checks there and return the URL, branch, SHA and results. Sab decides when to merge or go live.
+4. **Review.** Give a fresh vision model paired reference and implementation screenshots in one request. Ask for concrete differences by screen and viewport. Visual findings are advisory. Keep the image pairs for inspection.
+5. **Preview.** After automated checks pass and the reviewer reports, commit with co-authorship and push the feature branch. Resolve the Vercel preview for that commit, repeat the browser checks there and return the URL, branch, SHA, check results and visual findings. Sab decides when to merge or go live.
 
 ## Use the mockup as the test reference
 
@@ -39,12 +39,12 @@ Checked on the Air against `aqua-stone-studio` at `a01ef28` (main) and `f1a7f638
 
 ## Decisions and recovery
 
-| Event                                           | Proposed response                                                                                                                         |
-| ----------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| Local check fails or review identifies a defect | Give the same writer the failures and relevant screenshots for one targeted repair. Rerun affected checks and review the corrected views. |
-| Repair still fails                              | Preserve the changes and report the remaining defect.                                                                                     |
-| Push or preview is uncertain                    | Check the remote branch and deployment for the commit before repeating any effect. Report the last verified state if unresolved.          |
-| Operator cancels                                | Stop automatic continuation.                                                                                                              |
+| Event                        | Proposed response                                                                                                                         |
+| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| Local check fails            | Give the same writer the failures and relevant screenshots for one targeted repair. Rerun affected checks and review the corrected views. |
+| Repair still fails           | Preserve the changes and report the remaining defect.                                                                                     |
+| Push or preview is uncertain | Check the remote branch and deployment for the commit before repeating any effect. Report the last verified state if unresolved.          |
+| Operator cancels             | Stop automatic continuation.                                                                                                              |
 
 Agree on any additional enforcement before adding it. The proposal adds no file or tool caps, source timestamp checks, pixel thresholds, extra approval gates or security reviewers. Disclose inherited PIW and ACPX tool permissions, timeouts and recovery behavior when authoring the definition. Keep the [existing recovery contract](../DESIGN_PHILOSOPHY.md#required-recovery-behavior).
 

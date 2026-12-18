@@ -1,7 +1,7 @@
 // @workflow-input repo text Absolute path to a dedicated Aqua Stone checkout with dependencies installed.
 import { execFile } from "node:child_process";
 import { writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -31,8 +31,13 @@ const files = [
   "src/data/maintenance.ts",
 ];
 type Packet = { repo: string; sources: Record<string, string> };
-type Edit = { before: string; after: string };
-type Change = { component: Edit[]; tests: Edit[]; copy: string };
+type Change = { component: string; tests: string; copy: string };
+
+type Pair = [string, string];
+type Review = { defects: { pair: string; issue: string }[]; findings: string[] };
+type Evidence = { pairs: Pair[]; motion: { pairs: Pair[]; defects: string[]; passes: unknown[] } };
+type Assessment = { issues: string[]; pairs: Pair[]; recheck: string };
+const pairName = ([path]: Pair) => basename(path, "-reference.png");
 
 const execute = promisify(execFile);
 async function command(cwd: string, signal: AbortSignal, bin: string, ...args: string[]) {
@@ -40,27 +45,24 @@ async function command(cwd: string, signal: AbortSignal, bin: string, ...args: s
   return stdout;
 }
 
-function replace(source: string, edits: Edit[], file: string) {
-  for (const { before, after } of edits) {
-    if (
-      !before ||
-      source.indexOf(before) < 0 ||
-      source.indexOf(before) !== source.lastIndexOf(before)
-    ) {
-      throw Error("Expected one exact match in " + file + " for " + before);
-    }
-    source = source.replace(before, () => after);
-  }
-  return source;
-}
-
 const driver = fileURLToPath(new URL("./estimator-browser.mjs", import.meta.url));
-async function browser(repo: string, signal: AbortSignal, runId: string, url?: string) {
-  const dir = resolve("node_modules/.cache/spec-to-preview", runId, url ? "preview" : "local");
-  return JSON.parse(await command(repo, signal, process.execPath, driver, dir, url ?? ""));
+async function browser(repo: string, signal: AbortSignal, runId: string, url = "", recheck = "") {
+  const dir = resolve(
+    "node_modules/.cache/spec-to-preview",
+    runId,
+    url ? "preview" : recheck || "local",
+  );
+  return JSON.parse(await command(repo, signal, process.execPath, driver, dir, url, recheck));
 }
 
-async function previewUrl(repo: string, signal: AbortSignal, sha: string) {
+const ref = "refs/heads/" + branch;
+async function remoteHead(repo: string, signal: AbortSignal) {
+  return (await command(repo, signal, "git", "ls-remote", "--heads", "origin", ref))
+    .split("\t")[0]
+    ?.trim();
+}
+
+async function deploymentStatus(repo: string, signal: AbortSignal, sha: string) {
   const api = async (path: string) =>
     JSON.parse(
       await command(
@@ -71,14 +73,52 @@ async function previewUrl(repo: string, signal: AbortSignal, sha: string) {
         "repos/skchaudr/aqua-stone-studio/deployments" + path,
       ),
     );
+  const [deployment] = await api("?sha=" + sha + "&environment=Preview");
+  if (!deployment) return null;
+  const [status] = await api("/" + deployment.id + "/statuses");
+  return status ?? { state: "pending" };
+}
+
+async function push(repo: string, signal: AbortSignal, sha: string) {
+  const before = await remoteHead(repo, signal);
+  if (before === sha) return;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await command(repo, signal, "git", "push", "origin", sha + ":" + ref);
+      return;
+    } catch (error) {
+      signal.throwIfAborted();
+      const head = await remoteHead(repo, signal);
+      if (head === sha) return;
+      const deployment = await deploymentStatus(repo, signal, sha);
+      if (attempt || head !== before || deployment) {
+        throw Error(
+          `Push ${sha}: ${branch} at ${head || "absent"}, preview ${deployment?.state ?? "absent"}. ${error}`,
+        );
+      }
+    }
+  }
+}
+
+async function previewUrl(repo: string, signal: AbortSignal, sha: string) {
+  let last = "waiting for deployment";
+  let uncertain = false;
   for (;;) {
-    const [deployment] = await api("?sha=" + sha + "&environment=Preview");
-    if (deployment) {
-      const [status] = await api("/" + deployment.id + "/statuses");
+    try {
+      const status = await deploymentStatus(repo, signal, sha);
       if (status?.state === "success" && status.environment_url)
         return status.environment_url as string;
-      if (["error", "failure", "inactive"].includes(status?.state))
-        throw Error("Vercel " + sha + ": " + status.description);
+      last = status ? status.state + " " + (status.description ?? "") : "no deployment yet";
+      if (["error", "failure", "inactive"].includes(status?.state)) throw Error(last);
+      uncertain = false;
+    } catch (error) {
+      signal.throwIfAborted();
+      const head = await remoteHead(repo, signal);
+      if (uncertain || head !== sha)
+        throw Error(
+          `Preview ${sha}: ${branch} at ${head || "absent"}, last status ${last}. ${error}`,
+        );
+      uncertain = true;
     }
     await sleep(5000, undefined, { signal });
   }
@@ -110,61 +150,152 @@ export default defineWorkflow({
       prompt: ({ outputs }) =>
         [
           "Implement the estimator spec and its tests from these sources. The approved mockup wins for presentation. Omit demo controls. Preserve review mode, real contact submission, maintenance pricing and prefill.",
-          "Provide all three outputs with nonempty changes. Submit ordered exact, unique before/after replacements for the component and its test, and full estimatorCopy.ts source in copy. Only call workflow submit.",
+          "Submit complete source files as plain strings. Put ProjectEstimator.tsx in component, ProjectEstimator.test.tsx in tests and estimatorCopy.ts in copy. Only call workflow submit.",
           "Playwright contract: data-estimator on the scrolling modal, data-range around the price including any per year suffix, data-gallery around all three project photos and both links below, data-card on each alternative. Match the mockup's data-type, data-size, data-budget, data-mf, data-freq, data-fit and data-act (next, restart, book) buttons. Keep contact placeholders. Show the same result and Start over in review mode, omitting the lead form and booking.",
           ...Object.entries((outputs.prepare as Packet).sources).map(
             ([file, source]) => file + "\n" + source,
           ),
         ].join("\n\n"),
-      expectedOutput:
-        '{"component":[{"before":"...","after":"..."}],"tests":[{"before":"...","after":"..."}],"copy":"..."}',
+      expectedOutput: '{"component":"...","tests":"...","copy":"..."}',
     }),
     apply: action({
       effect: manualEffect("estimator.apply"),
       run: async ({ outputs, signal }) => {
-        const { repo, sources } = outputs.prepare as Packet;
-        const change = outputs.generate as Change;
+        const { repo } = outputs.prepare as Packet;
+        const change = (outputs.repair ?? outputs.generate) as Change;
         const updates = [
-          [component, replace(sources[component]!, change.component, component)],
-          [tests, replace(sources[tests]!, change.tests, tests)],
+          [component, change.component],
+          [tests, change.tests],
           [copy, change.copy],
         ] as const;
-        await command(repo, signal, "git", "switch", "-c", branch, base);
-        for (const [file, source] of updates) await writeFile(join(repo, file), source, { signal });
-        return { branch, files: updates.map(([file]) => file) };
+        if (!outputs.repair) await command(repo, signal, "git", "switch", "-c", branch, base);
+        const written = [];
+        for (const [file, source] of updates) {
+          if (source === undefined) continue;
+          await writeFile(join(repo, file), source, { signal });
+          written.push(file);
+        }
+        return { branch, files: written };
       },
     }),
     check: action({
       effect: idempotentEffect("estimator.check"),
       run: async ({ outputs, signal }) => {
         const { repo } = outputs.prepare as Packet;
-        const [vitest, lint, build] = await Promise.all([
-          command(repo, signal, "npx", "vitest", "run"),
-          command(repo, signal, "npm", "run", "lint"),
-          command(repo, signal, "npm", "run", "build"),
-        ]);
-        return { vitest, lint, build };
+        const testsOnly =
+          outputs.repair &&
+          (outputs.apply as { files: string[] }).files.every((file) => file === tests);
+        const previous = outputs.check as { buildPassed: boolean } | undefined;
+        const jobs = [
+          ["npx", "vitest", "run"],
+          ["npm", "run", "lint"],
+          ...(testsOnly && previous?.buildPassed ? [] : [["npm", "run", "build"]]),
+        ];
+        const results = await Promise.allSettled(
+          jobs.map(([bin, ...args]) => command(repo, signal, bin!, ...args)),
+        );
+        signal.throwIfAborted();
+        const failures = results.flatMap((result) =>
+          result.status === "rejected"
+            ? [String(result.reason) + "\n" + (result.reason.stdout ?? "")]
+            : [],
+        );
+        return {
+          failures,
+          buildPassed: results[2]?.status !== "rejected",
+          route: failures.length ? "assess" : "browser",
+        };
       },
     }),
     browser: action({
       effect: idempotentEffect("estimator.browser"),
       run: ({ outputs, state, signal }) =>
-        browser((outputs.prepare as Packet).repo, signal, state.runId),
+        browser(
+          (outputs.prepare as Packet).repo,
+          signal,
+          state.runId,
+          "",
+          (outputs.assess as Assessment | undefined)?.recheck,
+        ),
     }),
     visual_review: agent({
       agent: "claude",
       model: "sonnet",
       allowedTools: ["Read"],
-      prompt: ({ outputs }) =>
-        "Read every reference and implementation PNG pair. Compare layout, typography, imagery, contrast, spacing, stacking and clipping on both viewports. Report concrete defects by screen and viewport. Return pass=false for defects or unreadable pairs, pass=true after inspecting all pairs with no defects.\n" +
-        JSON.stringify(outputs.browser),
-      expectedOutput: '{"pass":true,"findings":[]}',
+      prompt: ({ outputs }) => {
+        const { pairs, motion } = outputs.browser as Evidence;
+        const prior = outputs.assess as Assessment | undefined;
+        const corrected = prior?.pairs.map(pairName) ?? [];
+        const all = [...pairs, ...motion.pairs];
+        const focus = all.filter((pair) => corrected.includes(pairName(pair)));
+        return [
+          "Read each reference and implementation PNG pair below. Judge layout, typography, imagery, contrast, stacking, clipping and selection. For hover compare zoom and button lift. For each tap compare the single blue ring at mid-ripple, then the fade into the next step. Check reduced-motion observations for absent ripple and fade.",
+          "Report only concrete spec violations in defects, naming the pair without the -reference.png suffix. Put incidental observations and unreadable pairs in findings. Empty defects means the reviewed views pass.",
+          JSON.stringify({
+            pairs: focus.length ? focus : all,
+            motion: motion.passes,
+            prior: prior?.issues,
+          }),
+        ].join("\n");
+      },
+      expectedOutput: '{"defects":[{"pair":"390-type-ripple","issue":"..."}],"findings":[]}',
+    }),
+    assess: compute({
+      run: ({ outputs, results }) => {
+        const failures = (outputs.check as { failures: string[] }).failures;
+        const browserFailed = results.browser?.outcome === "failed";
+        if (failures.length || browserFailed) {
+          const issues = failures.length
+            ? failures
+            : [results.browser!.error ?? "Browser check failed"];
+          if (outputs.repair) throw Error("After targeted repair: " + issues.join("\n"));
+          return { route: "repair", issues, pairs: [], recheck: "recheck" };
+        }
+        const review = outputs.visual_review as Review;
+        const { pairs, motion } = outputs.browser as Evidence;
+        const issues = [...motion.defects, ...review.defects.map((d) => d.pair + ": " + d.issue)];
+        if (!issues.length) return { route: "land" };
+        if (outputs.repair) throw Error("After targeted repair: " + issues.join("\n"));
+        const affected = (pair: Pair) => review.defects.some((d) => d.pair === pairName(pair));
+        const motionIssues = motion.defects.length || motion.pairs.some(affected);
+        const staticIssues = pairs.some(affected);
+        const recheck =
+          motionIssues && !staticIssues
+            ? "motion"
+            : staticIssues && !motionIssues
+              ? "static"
+              : "recheck";
+        return {
+          route: "repair",
+          issues,
+          pairs: [...pairs, ...motion.pairs].filter(affected),
+          recheck,
+        };
+      },
+    }),
+    repair: agent({
+      agent: "claude",
+      model: "claude-fable-5-2",
+      allowedTools: ["Read"],
+      prompt: ({ outputs }) => {
+        const { sources } = outputs.prepare as Packet;
+        const change = outputs.generate as Change;
+        return [
+          "Repair only the reported defects. Inspect the relevant PNG pairs with Read. Preserve passing work. Submit only changed files as complete strings using component, tests and copy.",
+          JSON.stringify(outputs.assess),
+          ...Object.entries({
+            ...sources,
+            [component]: change.component,
+            [tests]: change.tests,
+            [copy]: change.copy,
+          }).map(([file, source]) => file + "\n" + source),
+        ].join("\n\n");
+      },
+      expectedOutput: '{"component":"...","tests":"...","copy":"..."}',
     }),
     land: shell({
       effect: manualEffect("estimator.land"),
       exec: ({ outputs }) => {
-        const review = outputs.visual_review as { pass: boolean; findings: string[] };
-        if (review.pass !== true) throw Error("Visual review: " + JSON.stringify(review.findings));
         return {
           cwd: (outputs.prepare as Packet).repo,
           command: "sh",
@@ -173,7 +304,6 @@ export default defineWorkflow({
             [
               'git add -- "$@"',
               'git commit -m "feat(estimator): show project examples and options within budget" -m "Co-authored-by: pi-workflows fable-5.2" -- "$@" >&2',
-              "git push -u origin HEAD:refs/heads/" + branch + " >&2",
               "git rev-parse HEAD",
             ].join("\n"),
             "land",
@@ -185,6 +315,14 @@ export default defineWorkflow({
       },
       parse: ({ stdout }) => ({ branch, sha: stdout.trim() }),
     }),
+    push: action({
+      effect: idempotentEffect("estimator.push"),
+      run: async ({ outputs, signal }) => {
+        const { sha } = outputs.land as { sha: string };
+        await push((outputs.prepare as Packet).repo, signal, sha);
+        return { branch, sha };
+      },
+    }),
     preview: action({
       effect: idempotentEffect("estimator.preview"),
       run: async ({ outputs, state, signal }) => {
@@ -192,7 +330,15 @@ export default defineWorkflow({
         const { sha } = outputs.land as { sha: string };
         const url = await previewUrl(repo, signal, sha);
         const checks = await browser(repo, signal, state.runId, url);
-        return { url: url + "/?estimate", branch, sha, checks };
+        return {
+          url: url + "/?estimate",
+          branch,
+          sha,
+          checks,
+          visualReview: outputs.visual_review,
+          elapsedMs: Date.now() - Date.parse(state.startedAt),
+          agentSteps: state.steps.filter((step) => step.nodeType === "agent").length,
+        };
       },
     }),
   },
@@ -200,9 +346,15 @@ export default defineWorkflow({
     { from: "prepare", to: "generate" },
     { from: "generate", to: "apply" },
     { from: "apply", to: "check" },
-    { from: "check", to: "browser" },
-    { from: "browser", to: "visual_review" },
-    { from: "visual_review", to: "land" },
-    { from: "land", to: "preview" },
+    { from: "check", switch: { on: "$.route", cases: { browser: "browser", assess: "assess" } } },
+    {
+      from: "browser",
+      switch: { on: "$result.outcome", cases: { ok: "visual_review", failed: "assess" } },
+    },
+    { from: "visual_review", to: "assess" },
+    { from: "assess", switch: { on: "$.route", cases: { land: "land", repair: "repair" } } },
+    { from: "repair", to: "apply" },
+    { from: "land", to: "push" },
+    { from: "push", to: "preview" },
   ],
 });

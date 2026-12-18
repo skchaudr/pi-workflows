@@ -4,10 +4,11 @@ import { globSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { basename, resolve } from "node:path";
+import { motionPasses } from "./estimator-motion.mjs";
 
 const require = createRequire(resolve("package.json"));
 const { chromium } = require("@playwright/test");
-const [directory, deployment] = process.argv.slice(2);
+const [directory, deployment, recheck] = process.argv.slice(2);
 const mock = "https://estimator.test/";
 const pond = "ecosystem-koi-pond";
 const photos = new Map(globSync("public/**/*.webp").map((file) => [basename(file), file]));
@@ -215,19 +216,32 @@ try {
     });
   }
   const url = deployment || server.resolvedUrls.local[0];
-  const context = await browser.newContext({ reducedMotion: "reduce" });
-  const ref = await reference(await context.newPage());
-  const page = await context.newPage();
-  const leads = [];
-  await page.route("**/api/contact", (route) => {
-    leads.push(route.request().postDataJSON());
-    return route.fulfill({ json: { ok: true } });
-  });
-  await page.goto(new URL("/?estimate=review", url).href);
-  const cases = await matrix(ref, page.locator("[data-estimator]"));
-  assert.equal(leads.length, 0);
-  const pairs = await pairsAndJourney(page, ref, url, leads);
-  console.log(JSON.stringify({ cases, pairs }));
+  let cases = 0;
+  let pairs = [];
+  if (recheck !== "motion") {
+    const context = await browser.newContext({ reducedMotion: "reduce" });
+    const ref = await reference(await context.newPage());
+    const page = await context.newPage();
+    const leads = [];
+    await page.route("**/api/contact", (route) => {
+      leads.push(route.request().postDataJSON());
+      return route.fulfill({ json: { ok: true } });
+    });
+    await page.goto(new URL("/?estimate=review", url).href);
+    cases = await matrix(ref, page.locator("[data-estimator]"));
+    assert.equal(leads.length, 0);
+    pairs = await pairsAndJourney(page, ref, url, leads);
+    await context.close();
+  }
+  if (deployment) {
+    console.log(JSON.stringify({ cases, pairs }));
+  } else {
+    const motion =
+      recheck === "static"
+        ? { pairs: [], passes: [], defects: [] }
+        : await motionPasses(browser, reference, url, directory);
+    console.log(JSON.stringify({ cases, pairs, motion }));
+  }
 } finally {
   await browser.close();
   server?.httpServer.close();
