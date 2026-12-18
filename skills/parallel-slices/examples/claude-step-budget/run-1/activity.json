@@ -1,0 +1,216 @@
+[
+  {
+    "kind": "status",
+    "text": "session updated"
+  },
+  {
+    "kind": "tool",
+    "text": "Read File (pending)",
+    "tool": {
+      "toolCallId": "toolu_01Joyo34ZsTDpBZRqwc24975",
+      "title": "Read File",
+      "status": "pending",
+      "kind": "read",
+      "input": {}
+    }
+  },
+  {
+    "kind": "tool",
+    "text": "Read 1.txt",
+    "tool": {
+      "toolCallId": "toolu_01Joyo34ZsTDpBZRqwc24975",
+      "title": "Read 1.txt",
+      "input": {
+        "file_path": "/var/folders/5p/ll5gds4n5k3_x7kbrfp25pkw0000gn/T/pwx-budget-cwd-u9sMoI/1.txt"
+      }
+    }
+  },
+  {
+    "kind": "tool",
+    "text": "tool call",
+    "tool": {
+      "toolCallId": "toolu_01Joyo34ZsTDpBZRqwc24975",
+      "title": "tool call"
+    }
+  },
+  {
+    "kind": "tool",
+    "text": "tool call (completed): ```\n1\tmarker-one\n```",
+    "tool": {
+      "toolCallId": "toolu_01Joyo34ZsTDpBZRqwc24975",
+      "title": "tool call",
+      "status": "completed",
+      "output": "1\tmarker-one\n2\t"
+    }
+  },
+  {
+    "kind": "tool",
+    "text": "Read File (pending)",
+    "tool": {
+      "toolCallId": "toolu_012oQHCUqJmXYK24SVpwVhmN",
+      "title": "Read File",
+      "status": "pending",
+      "kind": "read",
+      "input": {}
+    }
+  },
+  {
+    "kind": "tool",
+    "text": "Read 2.txt",
+    "tool": {
+      "toolCallId": "toolu_012oQHCUqJmXYK24SVpwVhmN",
+      "title": "Read 2.txt",
+      "input": {
+        "file_path": "/var/folders/5p/ll5gds4n5k3_x7kbrfp25pkw0000gn/T/pwx-budget-cwd-u9sMoI/2.txt"
+      }
+    }
+  },
+  {
+    "kind": "tool",
+    "text": "tool call",
+    "tool": {
+      "toolCallId": "toolu_012oQHCUqJmXYK24SVpwVhmN",
+      "title": "tool call"
+    }
+  },
+  {
+    "kind": "tool",
+    "text": "tool call (completed): ```\n1\tmarker-two\n```",
+    "tool": {
+      "toolCallId": "toolu_012oQHCUqJmXYK24SVpwVhmN",
+      "title": "tool call",
+      "status": "completed",
+      "output": "1\tmarker-two\n2\t"
+    }
+  },
+  {
+    "kind": "tool",
+    "text": "Read File (pending)",
+    "tool": {
+      "toolCallId": "toolu_017v4JrKugtR3Tt2fep3NpZa",
+      "title": "Read File",
+      "status": "pending",
+      "kind": "read",
+      "input": {}
+    }
+  },
+  {
+    "kind": "tool",
+    "text": "Read 3.txt",
+    "tool": {
+      "toolCallId": "toolu_017v4JrKugtR3Tt2fep3NpZa",
+      "title": "Read 3.txt",
+      "input": {
+        "file_path": "/var/folders/5p/ll5gds4n5k3_x7kbrfp25pkw0000gn/T/pwx-budget-cwd-u9sMoI/3.txt"
+      }
+    }
+  },
+  {
+    "kind": "tool",
+    "text": "tool call (failed): ```\n<tool_use_error>Refused by the workflow step: Read was not run. This step's limit of 2 tool calls is reached, 0 tool calls left. Submit your result now with the workflow tool, and say what is unfinished.</tool_use_error>\n```",
+    "tool": {
+      "toolCallId": "toolu_017v4JrKugtR3Tt2fep3NpZa",
+      "title": "tool call",
+      "status": "failed",
+      "output": "<tool_use_error>Refused by the workflow step: Read was not run. This step's limit of 2 tool calls is reached, 0 tool calls left. Submit your result now with the workflow tool, and say what is unfinished.</tool_use_error>"
+    }
+  },
+  {
+    "kind": "tool",
+    "text": "ToolSearch (pending)",
+    "tool": {
+      "toolCallId": "toolu_0192Km6FRzWtz6czinuakst5",
+      "title": "ToolSearch",
+      "status": "pending",
+      "kind": "other",
+      "input": {}
+    }
+  },
+  {
+    "kind": "tool",
+    "text": "tool call: select:mcp__workflow__workflow",
+    "tool": {
+      "toolCallId": "toolu_0192Km6FRzWtz6czinuakst5",
+      "title": "tool call",
+      "input": {
+        "query": "select:mcp__workflow__workflow"
+      }
+    }
+  },
+  {
+    "kind": "tool",
+    "text": "tool call: select:mcp__workflow__workflow",
+    "tool": {
+      "toolCallId": "toolu_0192Km6FRzWtz6czinuakst5",
+      "title": "tool call",
+      "input": {
+        "max_results": 1,
+        "query": "select:mcp__workflow__workflow"
+      }
+    }
+  },
+  {
+    "kind": "tool",
+    "text": "tool call (failed): ```\n<tool_use_error>Refused by the workflow step: ToolSearch was not run. This step's limit of 2 tool calls is reached, 0 tool calls left. Submit your result now with the workflow tool, and say what is unfinished.</tool_use_error>\n```",
+    "tool": {
+      "toolCallId": "toolu_0192Km6FRzWtz6czinuakst5",
+      "title": "tool call",
+      "status": "failed",
+      "output": "<tool_use_error>Refused by the workflow step: ToolSearch was not run. This step's limit of 2 tool calls is reached, 0 tool calls left. Submit your result now with the workflow tool, and say what is unfinished.</tool_use_error>"
+    }
+  },
+  {
+    "kind": "tool",
+    "text": "mcp__workflow__workflow (pending)",
+    "tool": {
+      "toolCallId": "toolu_01MCb6DqrN9D3ancJALSuT9s",
+      "title": "mcp__workflow__workflow",
+      "status": "pending",
+      "kind": "other",
+      "input": {}
+    }
+  },
+  {
+    "kind": "tool",
+    "text": "tool call",
+    "tool": {
+      "toolCallId": "toolu_01MCb6DqrN9D3ancJALSuT9s",
+      "title": "tool call",
+      "input": {
+        "action": "submit"
+      }
+    }
+  },
+  {
+    "kind": "tool",
+    "text": "tool call",
+    "tool": {
+      "toolCallId": "toolu_01MCb6DqrN9D3ancJALSuT9s",
+      "title": "tool call",
+      "input": {
+        "action": "submit",
+        "requestId": "live-budget-1"
+      }
+    }
+  },
+  {
+    "kind": "tool",
+    "text": "tool call",
+    "tool": {
+      "toolCallId": "toolu_01MCb6DqrN9D3ancJALSuT9s",
+      "title": "tool call",
+      "input": {
+        "action": "submit",
+        "output": {
+          "results": [
+            "marker-one\n",
+            "marker-two\n",
+            "<error><tool_use_error>Refused by the workflow step: Read was not run. This step's limit of 2 tool calls is reached, 0 tool calls left. Submit your result now with the workflow tool, and say what is unfinished.</tool_use_error></error>",
+            "Not read: the step's tool-call limit was reached after file 3 was refused, so the Read for file 4 was never made."
+          ]
+        },
+        "requestId": "live-budget-1"
+      }
+    }
+  }
+]
