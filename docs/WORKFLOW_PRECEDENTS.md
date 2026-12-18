@@ -95,6 +95,10 @@ Astra's own assessment of the scout gaps, verbatim:
 
 For an audit, use the relevant machine's `~/.pi/agent/workflows/state.sqlite` read-only. Join `runs` to `node_attempts` by `run_id`, inspect outputs via `output_hash = blobs.blob_hash`, and join `human_decisions` to `human_decision_resolutions` by `decision_id`. Native ACPX flow manifests live separately under `~/.acpx/flows/runs/`. Use the PIW server for live controls.
 
+## Proposed pilot
+
+[Spec to preview](plans/2026-12-18-spec-to-preview.md) uses an approved HTML mockup as a browser test for a React implementation. Only the reference page has been exercised so far.
+
 ## Package the next capability
 
 1. Name the skill and the outcome. Check existing skills and workflow discovery first. Choose the smallest row above. Read [Workflow Essentials](WORKFLOW_ESSENTIALS.md) for current runtime constraints.
