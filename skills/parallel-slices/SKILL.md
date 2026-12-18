@@ -6,6 +6,8 @@ compatibility: Requires an authorized model endpoint and a task-local dispatch s
 
 # Parallel slices
 
+Follow the agreed slice plan, including required reviews and retries, without asking again. Get explicit approval before changing it. See [operator authority](../../docs/WORKFLOW_ESSENTIALS.md#operator-authority).
+
 You coordinate: prepare contracts, send independent text-only requests, then review and integrate the returned files. The generation model does not browse, run commands, or edit the repository. This is a working method, not a built-in executable workflow. Do not invent a `workflow start` call for it. Loaded inside an active workflow step, complete that step within its contract; do not start a nested workflow or acquire additional authority.
 
 For a new design, compare the [viewer, ACPX, GDAD and gated workflow runs](../../docs/WORKFLOW_PRECEDENTS.md) before choosing a runner. Use the ledger below for sizing.
@@ -43,7 +45,7 @@ A slice comes in one of two sizes. Name which one each slice is when you propose
 ## Keep it light
 
 - You and the user design the slices. Do not hand the design to another agent that has to read the context again.
-- One review pass, then send. No rounds of verdicts, no consensus between reviewers.
+- Review the prompts before dispatch. Re-review only prompts changed beyond wording. Do not add extra rounds or reviewers without approval.
 - A return is a draft; no batch has ever come back perfect. A defect in a return is integration work or a follow-up slice, not a reason to hold the batch.
 - A prompt carries only what the user's code and setup need. An edge case you know from elsewhere is a guess (one prompt handled tmux, which the user does not run); leave it out or ask.
 - When the reading is enough to write the contracts, stop reading and write them.
@@ -82,7 +84,7 @@ A risk you list stays in your recommendation until it is refuted on its own meri
 
 ## Review before dispatch
 
-An independent reviewer, in a tab the user can watch, checks the prompts with [the review brief](references/review-brief.md) as written. Add facts and paths to it; never remove or narrow a check. Fix the must-fix findings. When the reviewer says to drop, merge or redesign a slice, bring that to the user. Re-review any prompt you change beyond a wording fix.
+Before dispatch, have an independent reviewer check the prompts in a tab the user can watch using [the review brief](references/review-brief.md) as written. Add facts and paths to it. Keep every required check. Fix the must-fix findings. When the reviewer recommends dropping, merging or redesigning a slice, bring that to the user. Re-review any prompt you change beyond a wording fix.
 
 ## Dispatch
 

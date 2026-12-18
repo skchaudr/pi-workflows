@@ -6,6 +6,8 @@ compatibility: Requires the pi-workflows extension.
 
 # Author workflows
 
+Implement the agreed routes and retries. Get explicit approval before changing execution, including through error handling. See [operator authority](../../docs/WORKFLOW_ESSENTIALS.md#operator-authority).
+
 A workflow is a `.workflow.ts`, `.workflow.js`, `.workflow.mts` or `.workflow.mjs` module whose default export comes from `defineWorkflow(...)`. Start from [the examples](../../examples/workflows). Full reference: [Workflows](../../docs/WORKFLOWS.md).
 
 ## Nodes and edges

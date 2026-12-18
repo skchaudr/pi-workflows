@@ -6,6 +6,8 @@ compatibility: Requires the pi-workflows extension.
 
 # Design workflows
 
+Keep agreed reviews and recovery paths. Get explicit approval before introducing a change to the plan. See [operator authority](../../docs/WORKFLOW_ESSENTIALS.md#operator-authority).
+
 Design the smallest graph that does the job. Teach each stage what it needs; do not prescribe the answer it must reach.
 
 ## Decide whether it is a workflow
@@ -43,7 +45,7 @@ Design the smallest graph that does the job. Teach each stage what it needs; do 
 
 ## Gates and checks
 
-Add a mechanism only when the task's real risk calls for it.
+Propose a mechanism only when the task's real risk calls for it. Explain what triggers it and whether it can pause, redirect or end the run.
 
 - `humanDecision()` before destructive, shared or high-impact effects. Ordinary checkpoints can be answered by the model.
 - A fresh read-only review for large or subtle changes.

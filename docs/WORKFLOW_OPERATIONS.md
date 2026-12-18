@@ -41,6 +41,18 @@ For a workflow without a specialized skill, inspect its input contract and make 
 
 Do not build a manual polling loop around a workflow that already schedules its own work. Use the `monitor` skill for monitoring requests.
 
+## Supervise agents and their processes
+
+Watch the agent's tool calls, results and resource use on the host doing the work. Check what each command actually starts. Apply agreed restrictions where the risk occurs.
+
+Report high load, memory pressure, a heat warning, a pinned core or a runaway process first. Diagnose it immediately, even if the load has since dropped.
+
+1. Identify the host, process ID, command and launcher. Check Rex panes and remote hosts when the agent uses them.
+2. Stop a clearly broken, unwanted process within your authority. Ask before interrupting potentially useful work unless the operator already authorized that action.
+3. Verify that the process exits, stays down and the resource pressure clears. Report any remaining problem and preserve completed work.
+
+When a step runs in your own session, pausing the workflow leaves the agent and its processes running. Check the actual processes after a pause or cancellation. ACPX 0.22.0 tracks agent descendants during shutdown. It attempts `SIGTERM`, then `SIGKILL` for survivors it can still identify. It skips unverified descendants. A command launched through Rex can belong to the Rex server's process tree and keep running.
+
 ## Complete agent steps
 
 When a workflow step message arrives:
@@ -53,9 +65,15 @@ When a workflow step message arrives:
 
 A missing-submission reminder targets the same pending request. Submit or correct that exact result; do not start another workflow to avoid it. The server allows two reminders before reporting failure.
 
-Terminal recovery allows at most two automatic starts or restarts in one chain and 15 minutes of active time per terminal turn. Check saved results, command outcomes, and unsettled effects before retrying. A changed workflow name does not reset the launch limit. Explicit cancellation stops automatic continuation. If safe recovery is unavailable or exhausted, state what succeeded, what remains, and the exact blocker.
-
 A node can run more than once in a loop. Each attempt has a new `requestId`. Never use a request ID from an earlier attempt.
+
+## Recover a failed stage
+
+Preserve accepted work. If a stage fails or produces no required output, check the saved results, command outcomes and unsettled effects. Use the agreed route back to the stage that owns the fix. Retry only the affected work within the workflow's limits, verify the correction and continue. Never blindly repeat a side effect.
+
+After a run ends, terminal recovery allows at most two automatic starts or restarts per chain and 15 minutes of active time per terminal turn. A new workflow name does not reset the limit. Correcting a submission within an active step uses none of those starts.
+
+Explicit cancellation stops automatic continuation. If no safe authorized recovery remains, report what succeeded, what remains blocked and why. Follow [operator authority](WORKFLOW_ESSENTIALS.md#operator-authority) before changing the plan.
 
 ## Publish updates and progress
 

@@ -4,6 +4,12 @@ The concise do/don't playbook for designing, reviewing, and running `pi-workflow
 
 For a worked precedent, see [From a skill to a repeatable workflow](WORKFLOW_PRECEDENTS.md). Choose the closest verified case before designing a new graph.
 
+## Operator authority
+
+Carry out the agreed plan, including required reviews, routing and retries, without asking again. Honor existing human decisions, spending limits and stop conditions. The operator can always cancel.
+
+Get explicit human approval before implementing or running a change to that plan. Explain what triggers it, what changes, and the effect on completed work, time and cost. This applies to adding, removing or changing stages, reviewers, gates, stops, restrictions, retries, builds or deployment, including through error handling. Silence, feedback on another point and general permission to implement do not approve an undisclosed change.
+
 ---
 
 ## 1. Choose the Right Shape Before Writing a Line
@@ -48,7 +54,7 @@ Never strip shell access from a coding stage unilaterally—it breaks observe–
 ### Do
 - **Review before launch:** Have an independent read-only agent review every newly authored workflow (tool scope, empty-output guards, retry caps, disk/branch isolation) and get explicit user approval before starting a run.
 - **Load with the real loader before reporting ready:** Always run the real `pi-workflows` loader against every new or edited `.workflow.ts` file before calling it ready or fixed (never rely on reading TypeScript types alone — runtime checks catch `$.field` switch paths and `allowNonZeroExit: true` on shell steps that branch on failure).
-- **Fail closed on prerequisite stages:** Put a `validate` guard on every coding stage rejecting empty change lists (and/or check `git status --porcelain` in a shell step) so a refused or no-op step can never let downstream tests pass vacuously.
+- **Verify required edits before dependent checks.** Reject an empty change list in `validate` so the agent can correct it in the same step. For a shell check, use `git status --porcelain` to identify changed paths. Compare the expected files against their contents at stage start to distinguish new edits from existing work. If required edits are missing, route the work back to the stage responsible for those edits before continuing.
 - **Bound every loop:** Cap retry and review loops explicitly (e.g. via `state.steps.filter(...)` in a `compute` router or `maxSteps`).
 - **Declare side-effect contracts:** Every `action` / `shell` node must declare `idempotentEffect(type)` or `manualEffect(type)`.
 - **Isolate disk and build caches:** Check free disk space and repo Cargo target setup (`CARGO_TARGET_DIR`) before cloning or running parallel builds; never overwrite installed binaries or push from an experimental run.
@@ -57,10 +63,10 @@ Never strip shell access from a coding stage unilaterally—it breaks observe–
   - In Pi: `/workflow cancel`
   - In Grok Build: `Ctrl+c` → Stop running
   - From CLI/scripts: `WorkflowClient.request({ operation: "run.cancel", runId })`
-- **Cancel first, report second:** If a live check shows a prerequisite stage failed or produced zero edits, cancel the run immediately before reporting back.
+- **Recover the affected work.** If a prerequisite fails or produces no required output, preserve accepted work. Follow the agreed route to the stage that owns the fix, retry only the affected work, verify it and continue. If no safe authorized route remains, report the blocker. See [recovery and limits](WORKFLOW_OPERATIONS.md#recover-a-failed-stage).
 
 ### Don't
-- **Don't expect mid-run edits to take effect:** Workflow definitions (including `allowedTools`, `agent`, and `model`) are snapshotted at start. Changing them requires cancelling and starting a new run.
+- **Running and queued runs keep their original definition.** A new definition applies to a new run. Editing the file does not authorize cancellation or a restart.
 - **Don't rely on prompting for hard boundaries:** Put build caps, tool restrictions, and approval pauses in graph nodes and harness allowlists, not polite instructions.
 - **Don't read `cwd` from `action()` context:** `WorkflowActionContext` has no `cwd` field; the runner process spawns in `--cwd`, so use `process.cwd()` inside `action({ run })`.
 - **Don't return explicit `undefined` properties from `validate` or `action()`:** Every step output is checked with a strict JSON round-trip (`canonicalJson`). Omit optional keys instead of setting `key: undefined`.
@@ -71,7 +77,7 @@ Never strip shell access from a coding stage unilaterally—it breaks observe–
 
 ## 5. Available Enforcement & Structural Mechanisms (Use vs. Skip)
 
-Only add a mechanism when the task's real risk justifies it; never bolt on hypothetical checks.
+Never bolt on hypothetical checks. Propose an additional check only for a concrete risk and follow [operator authority](#operator-authority). The options below leave the required pre-launch and pre-dispatch reviews in place.
 
 | Mechanism | What it gives you | When to use | When skipping is appropriate |
 |---|---|---|---|
