@@ -1,5 +1,7 @@
 # Claude step budget: live check (2026-12-18)
 
+Run 1 is below. Run 2 is at the end, after `ToolSearch` was exempted.
+
 One real Claude step through the real acpx runtime (`createAcpxRuntime`, acpx 0.22.0,
 `@agentclientprotocol/claude-agent-acp` 0.93.0, Claude Code 2.1.300 bundled), model `haiku`,
 `allowedTools: ["Read"]`, `maxToolCalls: 2`, with the `claude-mods/step-budget` mod. Script:
@@ -24,3 +26,16 @@ What the record shows:
   refused the same way** as call 4.
 - **The submit still went through**: `mcp__workflow__workflow` ran with the budget spent, the step's
   `accept` saw one submission, and the step resolved. No agent process was left behind (`processesLeft: []`).
+
+## Run 2: `ToolSearch` exempt
+
+In run 1 the mod counted `ToolSearch` and refused it once the budget was spent. Claude uses `ToolSearch` to
+load the deferred `mcp__workflow__workflow` tool, so a step that spent its budget first could be unable to
+submit. The mod now exempts `ToolSearch` as well as the workflow tool: never refused, never counted.
+
+Same setup (`run-2.stdout.txt`, `run-2/summary.json`, `run-2/activity.json`, `run-2.stderr.txt` empty):
+
+- Reads 1 and 2 ran; read 3 was refused before it ran, with the same message as run 1.
+- `ToolSearch` (`select:mcp__workflow__workflow`) completed and loaded the tool; no `ToolSearch` was refused.
+- The submit went through and the step resolved; `processesLeft: []`.
+- The model made no read past the third in this run either, so a refused fourth read is not in the record.

@@ -44,7 +44,7 @@ The mod counts every tool call against the budget and refuses past it with the s
 - **live** The mod loaded in the adapter's bundled Claude 2.1.300: `agentProcessEnv` reached it, and the refusals carry the mod's wording.
 - **live** Reads 1 and 2 ran. Read 3 was refused before it ran, with the reason as the tool result (`<tool_use_error>Refused by the workflow step: Read was not run. This step's limit of 2 tool calls is reached, 0 tool calls left. Submit your result now with the workflow tool, and say what is unfinished.</tool_use_error>`). The model quoted it word for word in its submission and made no fourth Read.
 - **live** `mcp__workflow__workflow` is the name the mod sees for the submit tool: the submit ran with the budget spent and the step resolved.
-- **live** Claude's `ToolSearch` (the model looking up the deferred workflow tool) is a tool call the mod counts and refused here, after the budget was spent. The submit worked anyway in this run, but a step that spends its whole budget before the model has loaded the workflow tool could be unable to submit.
+- **live** Claude's `ToolSearch` (the model looking up the deferred workflow tool) was first counted by the mod, so run 1 had it refused once the budget was spent. The mod now exempts `ToolSearch` as well as `mcp__workflow__workflow`: never refused, never counted, so a step that spends its budget before loading the deferred workflow tool can still submit. Run 2 (`run-2/`): reads 1 and 2 ran, read 3 was refused, `ToolSearch` completed and loaded `mcp__workflow__workflow`, and the submit went through. The model made no read past the third in either run, so a refused fourth read has not been seen.
 
 ## Not yet seen
 

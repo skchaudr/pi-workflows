@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { WORKFLOW_TOOL, decideCall, parseBudget } from "../claude-mods/step-budget/hooks/budget.js";
+import {
+  EXEMPT_TOOLS,
+  WORKFLOW_TOOL,
+  decideCall,
+  parseBudget,
+  isExempt,
+} from "../claude-mods/step-budget/hooks/budget.js";
 
 describe("step-budget mod: parseBudget", () => {
   it.each([
@@ -25,7 +31,7 @@ describe("step-budget mod: decideCall", () => {
     let used = 0;
     return tools.map((tool) => {
       const decision = decideCall(tool, used, max);
-      if (tool !== WORKFLOW_TOOL) used += 1;
+      if (!isExempt(tool)) used += 1;
       return decision;
     });
   }
@@ -52,5 +58,12 @@ describe("step-budget mod: decideCall", () => {
     expect(decideCall(WORKFLOW_TOOL, 5, 2)).toEqual({ allow: true, used: 5 });
     const decisions = run(1, [WORKFLOW_TOOL, "Read", WORKFLOW_TOOL, "Read", WORKFLOW_TOOL]);
     expect(decisions.map((d) => d.allow)).toEqual([true, true, true, false, true]);
+  });
+
+  it("never refuses or counts ToolSearch, so a step can still load the workflow tool and submit", () => {
+    expect(EXEMPT_TOOLS).toEqual([WORKFLOW_TOOL, "ToolSearch"]);
+    expect(decideCall("ToolSearch", 5, 2)).toEqual({ allow: true, used: 5 });
+    const decisions = run(1, ["Read", "Read", "ToolSearch", "ToolSearch", WORKFLOW_TOOL, "Read"]);
+    expect(decisions.map((d) => d.allow)).toEqual([true, false, true, true, true, false]);
   });
 });
