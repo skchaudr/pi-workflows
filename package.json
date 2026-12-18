@@ -25,6 +25,7 @@
     "docs",
     "schemas",
     "protocol",
+    "claude-mods",
     "plugins/herdr",
     "herdr-plugin.toml",
     "README.md",

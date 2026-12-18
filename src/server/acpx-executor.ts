@@ -44,6 +44,12 @@ import { stepActivityFromAcpx } from "./step-activity.js";
 const MCP_SCRIPT_PATH = scriptPath("acpx-submit-mcp");
 const AGY_HOOK_SCRIPT_PATH = scriptPath("acpx-agy-hook");
 const REMOTE_RELAY_SCRIPT_PATH = scriptPath("acpx-remote-relay");
+/** The folder of the Claude Code mod that enforces a Claude step's tool-call budget. Beside `src` and `dist`. */
+export const STEP_BUDGET_MOD_DIR = fileURLToPath(
+  new URL("../../claude-mods/step-budget", import.meta.url),
+);
+/** The variable the `step-budget` mod reads its budget from. */
+export const MAX_TOOL_CALLS_ENV = "PI_WORKFLOWS_MAX_TOOL_CALLS";
 
 function scriptPath(name: string): string | undefined {
   return [`./${name}.js`, `./${name}.ts`]
@@ -69,6 +75,8 @@ export type AcpxRuntimeFactoryInput = {
   processLifecycle: AcpProcessLifecycle;
   /** Replaces the registry's launch command for `agent`; set when the agent runs on another machine. */
   agentArgv?: string[];
+  /** A local Claude step's tool-call budget, enforced by the `step-budget` mod (`claudeAgentProcessEnv`). */
+  maxToolCalls?: number;
 };
 
 /** The part of acpx's runtime a step uses; tests inject a fake. */
@@ -109,13 +117,33 @@ export type AcpxStepExecutorOptions = {
   remoteCleanup?: (remote: RemoteAgentTarget, socketPath: string) => Promise<void>;
 };
 
+/**
+ * What a local Claude step's agent process gets on top of what it inherits: the `step-budget` mod
+ * (Claude Code loads mods from `CLAUDE_CODE_PLUGIN_DIRS`) and, when the step has one, its budget.
+ * The mod refuses calls past the budget before they run and does nothing without the variable. A
+ * step on another agent, or whose agent runs elsewhere (`agentArgv`), gets none.
+ */
+export function claudeAgentProcessEnv(
+  input: Pick<AcpxRuntimeFactoryInput, "agent" | "agentArgv" | "maxToolCalls">,
+): Record<string, string> | undefined {
+  if (input.agent !== "claude" || input.agentArgv !== undefined) return undefined;
+  return {
+    CLAUDE_CODE_PLUGIN_DIRS: STEP_BUDGET_MOD_DIR,
+    ...(input.maxToolCalls === undefined
+      ? {}
+      : { [MAX_TOOL_CALLS_ENV]: String(input.maxToolCalls) }),
+  };
+}
+
 /** The real acpx runtime; the default for `runtimeFactory`. Exported so a live check can wrap it. */
 export async function createAcpxRuntime(input: AcpxRuntimeFactoryInput): Promise<AcpxStepRuntime> {
   const acpx = await import("acpx/runtime");
   await fs.promises.mkdir(input.stateDir, { recursive: true });
   if (input.agent === "agy") await writeAgySettings();
+  const agentProcessEnv = claudeAgentProcessEnv(input);
   return acpx.createAcpRuntime({
     cwd: input.cwd,
+    ...(agentProcessEnv === undefined ? {} : { agentProcessEnv }),
     sessionStore: acpx.createFileSessionStore({ stateDir: input.stateDir }),
     agentRegistry: acpx.createAgentRegistry({
       overrides: {
@@ -215,22 +243,31 @@ export class AcpxStepExecutor implements AgentStepExecutor {
     }
     const harness = HARNESS[agent];
     const { maxToolCalls } = request.contract;
-    if (harness.decidesEachCall !== (maxToolCalls !== undefined)) {
+    if (harness.decidesEachCall && maxToolCalls === undefined) {
       throw new Error(
-        harness.decidesEachCall
-          ? `Workflow step ${JSON.stringify(nodeId)} sets agent ${JSON.stringify(agent)} without maxToolCalls`
-          : `Workflow step ${JSON.stringify(nodeId)} sets maxToolCalls, which agent ${JSON.stringify(agent)} cannot enforce`,
+        `Workflow step ${JSON.stringify(nodeId)} sets agent ${JSON.stringify(agent)} without maxToolCalls`,
+      );
+    }
+    if (
+      !harness.decidesEachCall &&
+      maxToolCalls !== undefined &&
+      this.options.remote !== undefined
+    ) {
+      throw new Error(
+        `Workflow step ${JSON.stringify(nodeId)} sets maxToolCalls with remote: the budget reaches Claude through the local agent process's environment, which a remote agent does not get`,
       );
     }
     const tools = [...allowedTools, harness.workflowTool];
     const calls =
-      maxToolCalls === undefined
+      maxToolCalls === undefined || !harness.decidesEachCall
         ? undefined
         : new AgyStepGate(allowedTools, harness.workflowTool, this.options.cwd, maxToolCalls);
     return await new AcpxStep(this.options, request, signal, {
       mode: harness.mode,
       tools,
       calls,
+      // A Claude step's budget is enforced inside its own session, by the step-budget mod.
+      modBudget: harness.decidesEachCall ? undefined : maxToolCalls,
     }).run();
   }
 }
@@ -254,7 +291,12 @@ class AcpxStep {
     private readonly options: AcpxStepExecutorOptions,
     private readonly request: AgentStepRequest,
     private readonly signal: AbortSignal,
-    private readonly harness: { mode: string; tools: string[]; calls: AgyStepGate | undefined },
+    private readonly harness: {
+      mode: string;
+      tools: string[];
+      calls: AgyStepGate | undefined;
+      modBudget: number | undefined;
+    },
   ) {
     this.graceMs = options.abortGraceMs ?? DEFAULT_ABORT_GRACE_MS;
   }
@@ -340,6 +382,7 @@ class AcpxStep {
       cwd: this.options.cwd,
       stateDir: this.options.stateDir,
       ...(remoteLaunch === undefined ? {} : { agentArgv: remoteLaunch.agentArgv }),
+      ...(this.harness.modBudget === undefined ? {} : { maxToolCalls: this.harness.modBudget }),
       mcpServers: [
         {
           name: "workflow",

@@ -1,0 +1,5 @@
+{
+  "name": "step-budget",
+  "version": "0.1.0",
+  "description": "Caps the tool calls of one pi-workflows Claude step: calls past PI_WORKFLOWS_MAX_TOOL_CALLS are refused before they run. Inert when that variable is unset."
+}

@@ -333,8 +333,14 @@ agent({
   submitting, the hook sends it back with the submission instructions, at most twice. agy then also
   asks over ACP for every call it runs; the step allows exactly the calls its hook allowed. The
   `workflow` tool is always allowed and not counted. Each decision shows as the step's live status
-  line. `maxToolCalls` is required on `agy` and refused on `claude`, whose allowed tools run
-  without asking. Measurements behind this: [AGY_HARNESS.md](AGY_HARNESS.md).
+  line. `maxToolCalls` is required on `agy`. Measurements behind this: [AGY_HARNESS.md](AGY_HARNESS.md).
+- **Harness on `claude`:** `maxToolCalls` is optional. A local `claude` step starts with the Claude
+  Code mod `claude-mods/step-budget` loaded (`CLAUDE_CODE_PLUGIN_DIRS`, set per step through acpx's
+  `agentProcessEnv`) and its budget in `PI_WORKFLOWS_MAX_TOOL_CALLS`. The mod counts the session's
+  tool calls and refuses each one past the budget before it runs, with a reason the model reads;
+  the `workflow` tool is never refused or counted. A step with `maxToolCalls` and `remote` is
+  refused: the variables reach only an agent process started on this machine. See
+  [CLAUDE_HARNESS.md](CLAUDE_HARNESS.md).
 - **Running the agent on another Mac: `remote`.** A `claude` step can run its agent on another
   machine over ssh while the run graph, human gates and the one `pi-workflows` server stay here:
 
@@ -369,7 +375,7 @@ agent({
 - **Rejected when the workflow loads:** `agent: "pi"`, because acpx's Pi agent cannot receive the
   `workflow` tool; omit `agent` for Pi steps. Any other agent whose harness pi-workflows cannot
   set, such as `grok-build`, because it would run on that machine's interactive settings. `agent`
-  without `allowedTools`. `agy` without `maxToolCalls`, and `maxToolCalls` on any other step. `model` without `agent`. An empty `agent` or `model`. `agent` together
+  without `allowedTools`. `agy` without `maxToolCalls`, and `maxToolCalls` on any agent but `agy` or `claude`, or on `claude` together with `remote`. `model` without `agent`. An empty `agent` or `model`. `agent` together
   with `assistantMessage()` (the response must come from an origin Pi session). `remote` without
   `agent`, with any agent but `claude`, or with a missing or malformed `host` or `cwd` (a `host`
   that starts with `-` or contains spaces, a relative `cwd`). A `remote` that is not an object, an

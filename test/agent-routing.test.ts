@@ -78,12 +78,18 @@ describe("agent and model on a step: validation", () => {
     expect(nodeError(oneStep(agent({ prompt, agent: "agy", allowedTools: [] })))).toContain(
       'node review sets agent "agy" without maxToolCalls',
     );
-    expect(
-      nodeError(oneStep(agent({ prompt, agent: "claude", allowedTools: [], maxToolCalls: 5 }))),
-    ).toContain('agent "claude" runs its allowed tools without asking');
     expect(nodeError(oneStep(agent({ prompt, maxToolCalls: 5 })))).toContain(
       "node review sets maxToolCalls, which needs an agent",
     );
+  });
+
+  it("accepts maxToolCalls on claude but does not require it", () => {
+    expect(() =>
+      oneStep(agent({ prompt, agent: "claude", allowedTools: ["Read"], maxToolCalls: 5 }))(),
+    ).not.toThrow();
+    expect(() =>
+      oneStep(agent({ prompt, agent: "claude", allowedTools: ["Read"] }))(),
+    ).not.toThrow();
   });
 
   it.each([0, -1, 2.5, Number.NaN])("rejects maxToolCalls %s", (maxToolCalls) => {
@@ -165,6 +171,16 @@ describe("remote on a step: validation", () => {
     expect(nodeError(oneStep(agent({ prompt, remote })))).toContain(
       'node review sets remote, but remote needs agent "claude"',
     );
+  });
+
+  it("refuses maxToolCalls together with remote on claude, whose env cannot reach an ssh agent", () => {
+    const message = nodeError(
+      oneStep(agent({ prompt, agent: "claude", allowedTools: [], maxToolCalls: 5, remote })),
+    );
+    expect(message).toContain("node review sets maxToolCalls with remote");
+    expect(() =>
+      oneStep(agent({ prompt, agent: "claude", allowedTools: [], remote }))(),
+    ).not.toThrow();
   });
 
   it("rejects remote on agy, whose hook file is written into the local folder", () => {

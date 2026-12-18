@@ -31,10 +31,17 @@ export type HarnessControlledAgent = (typeof HARNESS_CONTROLLED_AGENTS)[number];
 
 /**
  * Agents whose harness asks the step about every tool call before it runs, so the step can count
- * calls: these need `maxToolCalls`, and the others refuse it. Claude runs its allowed tools
- * without asking, so a count there would be after the fact.
+ * calls: these need `maxToolCalls`.
  */
 export const TOOL_CALL_COUNTING_AGENTS: readonly HarnessControlledAgent[] = ["agy"];
+
+/**
+ * Agents that take `maxToolCalls` without needing it. Claude runs its allowed tools without
+ * asking, so the step cannot count them; a Claude Code mod loaded into the step's session does
+ * (`claude-mods/step-budget`, docs/CLAUDE_HARNESS.md). That needs the agent process to start on
+ * this machine, so a Claude step with `remote` refuses `maxToolCalls`.
+ */
+export const TOOL_CALL_BUDGET_AGENTS: readonly HarnessControlledAgent[] = ["claude"];
 
 export function isHarnessControlledAgent(agent: string): agent is HarnessControlledAgent {
   return (HARNESS_CONTROLLED_AGENTS as readonly string[]).includes(agent);
@@ -131,7 +138,9 @@ function assertValidAgentRouting(node: AgentNodeDefinition, nodeId: string): voi
       fail(`node ${nodeId} sets model ${JSON.stringify(node.model)}, but model needs agent`);
     }
     if (node.maxToolCalls !== undefined) {
-      fail(`node ${nodeId} sets maxToolCalls, which needs an agent that asks about each call`);
+      fail(
+        `node ${nodeId} sets maxToolCalls, which needs an agent that can count calls: "agy" or "claude"`,
+      );
     }
     if (node.remote !== undefined) {
       fail(`node ${nodeId} sets remote, but remote needs agent "claude"`);
@@ -166,14 +175,20 @@ function assertValidAgentRouting(node: AgentNodeDefinition, nodeId: string): voi
     );
   }
   const counts = TOOL_CALL_COUNTING_AGENTS.includes(node.agent);
+  const budgets = TOOL_CALL_BUDGET_AGENTS.includes(node.agent);
   if (counts && node.maxToolCalls === undefined) {
     fail(
       `node ${nodeId} sets agent ${JSON.stringify(node.agent)} without maxToolCalls: state the most tool calls the step may make`,
     );
   }
-  if (!counts && node.maxToolCalls !== undefined) {
+  if (!counts && !budgets && node.maxToolCalls !== undefined) {
     fail(
       `node ${nodeId} sets maxToolCalls, but agent ${JSON.stringify(node.agent)} runs its allowed tools without asking, so the step cannot count them`,
+    );
+  }
+  if (budgets && node.maxToolCalls !== undefined && node.remote !== undefined) {
+    fail(
+      `node ${nodeId} sets maxToolCalls with remote: the budget reaches Claude through the local agent process's environment, which a remote (ssh) agent does not get`,
     );
   }
 }

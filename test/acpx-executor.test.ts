@@ -14,6 +14,9 @@ import type {
 import { describe, expect, it, vi } from "vitest";
 import {
   AcpxStepExecutor,
+  MAX_TOOL_CALLS_ENV,
+  STEP_BUDGET_MOD_DIR,
+  claudeAgentProcessEnv,
   type AcpxMcpServer,
   type AcpxRuntimeFactoryInput,
   type AcpxStepExecutorOptions,
@@ -830,19 +833,36 @@ describe("AcpxStepExecutor on agy", () => {
     expect(fs.existsSync(path.join(runtime().input.cwd, ".agents"))).toBe(false);
   });
 
-  it("refuses agy without maxToolCalls and claude with it, starting nothing", async () => {
+  it("refuses agy without maxToolCalls, starting nothing", async () => {
     const agy = await setup([], { agent: "agy" });
     const noCap = agyStep();
     delete noCap.contract.maxToolCalls;
     await expect(agy.executor.runAgentStep(noCap, new AbortController().signal)).rejects.toThrow(
       /sets agent "agy" without maxToolCalls/,
     );
-    const claude = await setup([]);
-    await expect(
-      claude.executor.runAgentStep(agyStep(), new AbortController().signal),
-    ).rejects.toThrow(/sets maxToolCalls, which agent "claude" cannot enforce/);
     expect(agy.factory).not.toHaveBeenCalled();
-    expect(claude.factory).not.toHaveBeenCalled();
+  });
+
+  it("hands a claude step's budget to the runtime factory, with no gate and no hook file", async () => {
+    const { executor, factory, runtime } = await setup([
+      async (call) => void (await call(submit(1))),
+    ]);
+    await executor.runAgentStep(agyStep(), new AbortController().signal);
+    expect(factory.mock.calls[0]![0].maxToolCalls).toBe(2);
+    expect(runtime().permissionHandlers).toEqual([undefined]);
+    expect(runtime().sessions[0]?.sessionOptions).toEqual({
+      allowedTools: ["read_file", "run_command(rg)", "mcp__workflow__workflow"],
+    });
+    expect(fs.existsSync(path.join(runtime().input.cwd, ".agents"))).toBe(false);
+  });
+
+  it("gives a claude step without a budget no maxToolCalls, and agy none either", async () => {
+    const claude = await setup([async (call) => void (await call(submit(1)))]);
+    await claude.executor.runAgentStep(makeRequest(), new AbortController().signal);
+    expect(claude.factory.mock.calls[0]![0]).not.toHaveProperty("maxToolCalls");
+    const agy = await setup([async (call) => void (await call(submit(1)))], { agent: "agy" });
+    await agy.executor.runAgentStep(agyStep(), new AbortController().signal);
+    expect(agy.factory.mock.calls[0]![0]).not.toHaveProperty("maxToolCalls");
   });
 });
 
@@ -1131,6 +1151,17 @@ describe("AcpxStepExecutor on a remote machine", () => {
     expect(remoteCleanup).not.toHaveBeenCalled();
   });
 
+  it("refuses maxToolCalls on a remote claude step, starting nothing", async () => {
+    const { executor, factory, remoteCleanup } = await setupRemote([]);
+    const request = makeRequest();
+    request.contract.maxToolCalls = 5;
+    await expect(executor.runAgentStep(request, new AbortController().signal)).rejects.toThrow(
+      /sets maxToolCalls with remote/,
+    );
+    expect(factory).not.toHaveBeenCalled();
+    expect(remoteCleanup).not.toHaveBeenCalled();
+  });
+
   it("starts local steps exactly as before: no relay, no override, no remote cleanup", async () => {
     const { executor, factory } = await setup([
       async (call) => void (await call(submit({ answer: 4 }))),
@@ -1138,5 +1169,39 @@ describe("AcpxStepExecutor on a remote machine", () => {
     await executor.runAgentStep(makeRequest(), new AbortController().signal);
     expect(factory.mock.calls[0]![0]).not.toHaveProperty("agentArgv");
     expect(factory.mock.calls[0]![0].mcpServers[0]!.command).toBe(process.execPath);
+  });
+});
+
+describe("claudeAgentProcessEnv", () => {
+  it("loads the step-budget mod from the checkout and sets the step's budget", () => {
+    expect(claudeAgentProcessEnv({ agent: "claude", maxToolCalls: 7 })).toEqual({
+      CLAUDE_CODE_PLUGIN_DIRS: STEP_BUDGET_MOD_DIR,
+      [MAX_TOOL_CALLS_ENV]: "7",
+    });
+    expect(MAX_TOOL_CALLS_ENV).toBe("PI_WORKFLOWS_MAX_TOOL_CALLS");
+  });
+
+  it("points at the mod folder in this checkout, wherever it is", () => {
+    expect(path.isAbsolute(STEP_BUDGET_MOD_DIR)).toBe(true);
+    expect(STEP_BUDGET_MOD_DIR).toBe(
+      path.resolve(import.meta.dirname, "../claude-mods/step-budget"),
+    );
+    expect(fs.existsSync(path.join(STEP_BUDGET_MOD_DIR, ".claude-plugin", "plugin.json"))).toBe(
+      true,
+    );
+    expect(fs.existsSync(path.join(STEP_BUDGET_MOD_DIR, "hooks", "register.ts"))).toBe(true);
+  });
+
+  it("sets no budget variable when the step has none", () => {
+    expect(claudeAgentProcessEnv({ agent: "claude" })).toEqual({
+      CLAUDE_CODE_PLUGIN_DIRS: STEP_BUDGET_MOD_DIR,
+    });
+  });
+
+  it("gives other agents and a remote Claude no environment", () => {
+    expect(claudeAgentProcessEnv({ agent: "agy", maxToolCalls: 3 })).toBeUndefined();
+    expect(
+      claudeAgentProcessEnv({ agent: "claude", agentArgv: ["ssh", "box", "claude"] }),
+    ).toBeUndefined();
   });
 });
