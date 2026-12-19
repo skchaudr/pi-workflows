@@ -1,5 +1,31 @@
 # AGENTS.md
 
+## Memorable events
+
+Read these before you design, change or launch a workflow. Each one cost a real run.
+
+- **2026-12-18, spec-to-preview estimator pilot.** Two runs failed on workflow bugs, not on the
+  generated code. Run 1 gated on the full Aqua Stone test suite, which already failed on `main`.
+  Run 2 lost its only repair to a lint and build collision, then stopped on a toast the browser
+  script never expected. Record: [Spec to preview run log](docs/plans/2026-12-18-spec-to-preview-run-log.md).
+
+  > This run went exactly the way you warned it would. Agents piled on recovery logic, injected
+  > failures and motion passes, and nobody checked the one basic thing. The complexity hid the
+  > obvious failure.
+  >
+  > The core idea worked. Fable built the change in 9 minutes, and its estimator tests passed. One
+  > wrong line blocked the rest.
+
+  Rules from it:
+  - Build the minimal workflow first. Add a check only after a run shows it is needed.
+  - Before a run, execute every gate and browser script against the real base and change. Each
+    must pass on the base before it can gate the change.
+  - Never make the user regenerate accepted work. Start from the saved output instead.
+
+Add a dated entry here for each event like this, and cite its record.
+
+## Checks
+
 Match the check to the files you changed.
 
 A documentation change is finished when you have read the diff and confirmed the claims, links, and
