@@ -6,8 +6,6 @@ compatibility: Requires the pi-workflows extension.
 
 # Design workflows
 
-Keep agreed reviews and recovery paths. Get explicit approval before introducing a change to the plan. See [operator authority](../../docs/WORKFLOW_ESSENTIALS.md#operator-authority).
-
 Design the smallest graph that does the job. Teach each stage what it needs; do not prescribe the answer it must reach.
 
 ## Decide whether it is a workflow

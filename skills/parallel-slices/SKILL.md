@@ -6,8 +6,6 @@ compatibility: Requires an authorized model endpoint and a task-local dispatch s
 
 # Parallel slices
 
-Follow the agreed slice plan, including required reviews and retries, without asking again. Get explicit approval before changing it. See [operator authority](../../docs/WORKFLOW_ESSENTIALS.md#operator-authority).
-
 You coordinate: prepare contracts, send independent text-only requests, then review and integrate the returned files. The generation model does not browse, run commands, or edit the repository. This is a working method, not a built-in executable workflow. Do not invent a `workflow start` call for it. Loaded inside an active workflow step, complete that step within its contract; do not start a nested workflow or acquire additional authority.
 
 For a new design, compare the [viewer, ACPX, GDAD and gated workflow runs](../../docs/WORKFLOW_PRECEDENTS.md) before choosing a runner. Use the ledger below for sizing.

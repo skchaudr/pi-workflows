@@ -6,8 +6,6 @@ compatibility: Requires the pi-workflows extension.
 
 # Run workflows
 
-Follow approved routes and retries without asking again. Get explicit approval before changing how the run proceeds. See [operator authority](../../docs/WORKFLOW_ESSENTIALS.md#operator-authority).
-
 The `workflow` tool schema is the authority for call shapes. The current step message is the authority for its request ID, step, attempt and expected output. Never reuse a value from an earlier attempt. Full rules: [Operating workflows](../../docs/WORKFLOW_OPERATIONS.md).
 
 ## Launch

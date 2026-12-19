@@ -4,12 +4,6 @@ The concise do/don't playbook for designing, reviewing, and running `pi-workflow
 
 For a worked precedent, see [From a skill to a repeatable workflow](WORKFLOW_PRECEDENTS.md). Choose the closest verified case before designing a new graph.
 
-## Operator authority
-
-Carry out the agreed plan, including required reviews, routing and retries, without asking again. Honor existing human decisions, spending limits and stop conditions. The operator can always cancel.
-
-Get explicit human approval before implementing or running a change to that plan. Explain what triggers it, what changes, and the effect on completed work, time and cost. This applies to adding, removing or changing stages, reviewers, gates, stops, restrictions, retries, builds or deployment, including through error handling. Silence, feedback on another point and general permission to implement do not approve an undisclosed change.
-
 ---
 
 ## 1. Choose the Right Shape Before Writing a Line
@@ -79,7 +73,7 @@ Never strip shell access from a coding stage unilaterally—it breaks observe–
 
 ## 5. Available Enforcement & Structural Mechanisms (Use vs. Skip)
 
-Never bolt on hypothetical checks. Propose an additional check only for a concrete risk and follow [operator authority](#operator-authority). The options below leave the required pre-launch and pre-dispatch reviews in place.
+Never bolt on hypothetical checks. Propose an additional check only for a concrete risk. The options below leave the required pre-launch and pre-dispatch reviews in place.
 
 | Mechanism                                                                     | What it gives you                                                                                                                             | When to use                                                                                  | When skipping is appropriate                                                                                                          |
 | ----------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |

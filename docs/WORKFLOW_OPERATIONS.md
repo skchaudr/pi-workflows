@@ -73,8 +73,7 @@ Preserve accepted work. If a stage fails or produces no required output, check t
 
 After a run ends, terminal recovery allows at most two automatic starts or restarts per chain and 15 minutes of active time per terminal turn. A new workflow name does not reset the limit. Correcting a submission within an active step uses none of those starts.
 
-Explicit cancellation stops automatic continuation. If no safe authorized recovery remains, report what succeeded, what remains blocked and why. Follow [operator authority](WORKFLOW_ESSENTIALS.md#operator-authority) before changing the plan.
-
+Explicit cancellation stops automatic continuation. If no safe authorized recovery remains, report what succeeded, what remains blocked and why.
 ## Publish updates and progress
 
 Use `update` with the exact `requestId` only while that agent request is active. An update does not complete the step and does not control routing.

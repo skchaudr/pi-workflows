@@ -6,8 +6,6 @@ compatibility: Requires the pi-workflows extension.
 
 # Design stages and handoffs
 
-Use the agreed handoffs and retries without asking again. Get explicit approval before changing where a stage sends work or when it stops. See [operator authority](../../docs/WORKFLOW_ESSENTIALS.md#operator-authority).
-
 Each stage does one job and hands the next stage only what it needs. Give a stage reach and judgment; check its output in code. Evidence for each point: [Workflow precedents](../../docs/WORKFLOW_PRECEDENTS.md).
 
 ## Scout
