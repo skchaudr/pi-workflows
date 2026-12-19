@@ -301,3 +301,20 @@ export type {
   ShellActionUpdates,
   ShellUpdateLine,
 } from "./types.js";
+export {
+  inspectWorkflow,
+  renderInspectionMermaid,
+  type AgentInfo,
+  type CycleInfo,
+  type EffectInfo,
+  type GateInfo,
+  type InspectionFinding,
+  type InspectionFindingCode,
+  type InspectionSeverity,
+  type PathAnalysis,
+  type StateTransition,
+  type ThrowSite,
+  type WorkflowInspection,
+  type WorkflowInspectionOptions,
+  type WorkflowPath,
+} from "./inspect.js";

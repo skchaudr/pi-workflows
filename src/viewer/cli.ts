@@ -9,6 +9,7 @@ import { syncHerdrPlugin } from "../herdr/setup.js";
 import { serverLockPath, stopRecordedServer } from "../server/lock.js";
 import type { JsonValue } from "../state/json.js";
 import { verifyInactiveBackup } from "./backup.js";
+import { runCheckCommand } from "./check-command.js";
 import { firstSubscriptionEvent, runRunCommand, type RunCommandClient } from "./run-command.js";
 import { runStartCommand, type StartCommandClient, type StartCommandIo } from "./start-command.js";
 import { renderClientView, runViewer } from "./tui.js";
@@ -18,6 +19,8 @@ const CLI_CLIENT_ID = "pi-workflows-cli";
 const USAGE = `pi-workflows — workflow runs and managed resources
 
 Usage:
+  pi-workflows check <workflow file or name> [--cwd <dir>] [--json] [--paths] [--mermaid]
+                      [--strict] [--max-gates <n>] [--no-manual-effects]
   pi-workflows start <workflow file or name> [--input <json> | --input-file <path>] [--cwd <dir>]
                       [--session <id>] [--json]
   pi-workflows view [runId] [--once]
@@ -204,8 +207,11 @@ export function parseCliArgs(argv: string[]): CliArgs {
 }
 
 export async function main(argv = process.argv.slice(2)): Promise<number> {
-  // The start command owns its own argument grammar and exit codes, so it is
-  // dispatched before the shared viewer parser.
+  // The check and start commands own their own argument grammars and exit codes,
+  // so they are dispatched before the shared viewer parser.
+  if (argv[0] === "check") {
+    return await runCheckCommand(argv.slice(1), cliIo());
+  }
   if (argv[0] === "start") {
     return await runStartCommand(argv.slice(1), cliIo(), { connect: connectForStart });
   }
