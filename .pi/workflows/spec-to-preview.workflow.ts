@@ -258,7 +258,7 @@ export default defineWorkflow({
     assess: compute({
       run: ({ outputs, results }) => {
         const { failures } = outputs.check as { failures: string[] };
-        const browserFailed = results.browser?.outcome === "failed";
+        const browserFailed = ["failed", "timed_out"].includes(results.browser?.outcome ?? "");
         if (failures.length || browserFailed) {
           const issues = failures.length
             ? failures
@@ -381,7 +381,10 @@ export default defineWorkflow({
     { from: "check", switch: { on: "$.route", cases: { browser: "browser", assess: "assess" } } },
     {
       from: "browser",
-      switch: { on: "$result.outcome", cases: { ok: "visual_review", failed: "assess" } },
+      switch: {
+        on: "$result.outcome",
+        cases: { ok: "visual_review", failed: "assess", timed_out: "assess" },
+      },
     },
     {
       from: "visual_review",
