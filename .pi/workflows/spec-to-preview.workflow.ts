@@ -210,6 +210,8 @@ export default defineWorkflow({
         );
         return {
           failures,
+          // Only a failed estimator test or build may stop the run after the repair.
+          blocking: results[0]!.status === "rejected" || results[2]?.status === "rejected",
           buildPassed: results[2]?.status !== "rejected",
           route: failures.length ? "assess" : "browser",
         };
@@ -250,13 +252,16 @@ export default defineWorkflow({
     }),
     assess: compute({
       run: ({ outputs, results }) => {
-        const failures = (outputs.check as { failures: string[] }).failures;
+        const { failures, blocking } = outputs.check as { failures: string[]; blocking?: boolean };
         const browserFailed = results.browser?.outcome === "failed";
         if (failures.length || browserFailed) {
           const issues = failures.length
             ? failures
             : [results.browser!.error ?? "Browser check failed"];
-          if (outputs.repair) throw Error("After targeted repair: " + issues.join("\n"));
+          // After the one repair, stop only on a failed estimator test or build. Otherwise land
+          // the preview and report the remaining issues (lint or browser failures).
+          if (outputs.repair && blocking) throw Error("After targeted repair: " + issues.join("\n"));
+          if (outputs.repair) return { route: "land", issues };
           return { route: "repair", issues, pairs: [], recheck: "recheck" };
         }
         const review = outputs.visual_review as Review;
@@ -338,7 +343,10 @@ export default defineWorkflow({
         const { repo } = outputs.prepare as Packet;
         const { sha } = outputs.land as { sha: string };
         const url = await previewUrl(repo, signal, sha);
-        const checks = await browser(repo, signal, state.runId, url);
+        // The preview already exists here: report a failed preview check, do not fail the run.
+        const checks = await browser(repo, signal, state.runId, url).catch((error: Error) => ({
+          failed: error.message,
+        }));
         return {
           url: url + "/?estimate",
           branch,

@@ -148,7 +148,20 @@ describe("spec-to-preview workflow", () => {
     const failure = { outcome: "failed", error: "unexpected total" };
     expect(resolveNext(edges, "browser", undefined, failure as never)).toBe("assess");
     expect(assess({}, { browser: failure }).issues).toEqual(["unexpected total"]);
-    expect(() => assess({ repair: generate }, { browser: failure })).toThrow("unexpected total");
+    expect(assess({ repair: generate }, { browser: failure })).toEqual({
+      route: "land",
+      issues: ["unexpected total"],
+    });
+  });
+
+  it("stops after the repair only on a failed estimator test or build", () => {
+    const lint = { failures: ["lint error"], blocking: false, buildPassed: true };
+    expect(assess({ repair: generate, check: lint })).toEqual({
+      route: "land",
+      issues: ["lint error"],
+    });
+    const tests = { failures: ["failing-test"], blocking: true, buildPassed: true };
+    expect(() => assess({ repair: generate, check: tests })).toThrow("failing-test");
   });
 
   it("preserves the branch and passed build for a tests-only repair", async () => {
