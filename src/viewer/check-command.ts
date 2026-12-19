@@ -1,3 +1,5 @@
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
 import path from "node:path";
 import { createInterface } from "node:readline/promises";
 import { builtinWorkflowCatalog } from "../builtins/catalog.js";
@@ -7,6 +9,7 @@ import {
   renderInspectionMermaid,
   runWorkflowProbe,
   type InspectionFinding,
+  type WorkflowApprovalExceptions,
   type WorkflowInspection,
 } from "../workflows/inspect.js";
 import { discoverWorkflows, resolveWorkflowRef } from "../workflows/loader.js";
@@ -38,6 +41,10 @@ export type CheckCommandDeps = {
   discover?: typeof discoverWorkflows;
   prompt?: (question: string) => Promise<string>;
   isTty?: boolean;
+  loadApprovals?: (
+    workflowName: string,
+    searchDirs: string[],
+  ) => WorkflowApprovalExceptions | undefined;
 };
 
 export function parseCheckArgs(argv: string[]): ParsedCheckArgs {
@@ -152,10 +159,70 @@ async function defaultPrompt(question: string): Promise<string> {
   }
 }
 
+function loadCommittedApprovals(
+  workflowName: string,
+  searchDirs: string[],
+): WorkflowApprovalExceptions | undefined {
+  for (const dir of searchDirs) {
+    const candidate = path.join(dir, ".pi", "workflow-approvals.json");
+    if (!fs.existsSync(candidate)) continue;
+
+    // Exceptions must be committed in git so an agent cannot self-approve by editing locally.
+    let committedClean = false;
+    try {
+      const tracked = execFileSync("git", ["ls-files", "--error-unmatch", candidate], {
+        cwd: dir,
+        stdio: ["ignore", "pipe", "ignore"],
+        encoding: "utf8",
+      }).trim();
+      const dirty = execFileSync("git", ["status", "--porcelain", "--", candidate], {
+        cwd: dir,
+        stdio: ["ignore", "pipe", "ignore"],
+        encoding: "utf8",
+      }).trim();
+      committedClean = tracked.length > 0 && dirty.length === 0;
+    } catch {
+      committedClean = false;
+    }
+
+    if (!committedClean) {
+      return {
+        allowFindings: [],
+        sourcePath: candidate,
+        uncommittedWarning: `Ignoring uncommitted or untracked approval file (${candidate}) — exceptions must be committed in git.`,
+      };
+    }
+
+    try {
+      const parsed = JSON.parse(fs.readFileSync(candidate, "utf8")) as {
+        workflows?: Record<string, { allowFindings?: unknown; reason?: unknown }>;
+      };
+      const entry = parsed.workflows?.[workflowName];
+      if (!entry || !Array.isArray(entry.allowFindings)) return undefined;
+      return {
+        allowFindings: entry.allowFindings.filter((v): v is string => typeof v === "string"),
+        ...(typeof entry.reason === "string" ? { reason: entry.reason } : {}),
+        sourcePath: candidate,
+      };
+    } catch (err) {
+      return {
+        allowFindings: [],
+        sourcePath: candidate,
+        uncommittedWarning: `Invalid JSON in ${candidate}: ${errorMessage(err)}`,
+      };
+    }
+  }
+  return undefined;
+}
+
 async function checkSingleRef(
   ref: string,
   parsed: ParsedCheckArgs,
   resolve: typeof resolveWorkflowRef,
+  loadApprovals: (
+    workflowName: string,
+    searchDirs: string[],
+  ) => WorkflowApprovalExceptions | undefined,
 ): Promise<WorkflowInspection> {
   const resolved = await resolve(ref, { cwd: parsed.cwd }, builtinWorkflowCatalog);
   const probe =
@@ -166,21 +233,31 @@ async function checkSingleRef(
         })
       : undefined;
 
+  const searchDirs = [parsed.cwd];
+  if (resolved.source.kind === "file") {
+    const wfRoot = path.resolve(path.dirname(resolved.source.path), "..", "..");
+    if (!searchDirs.includes(wfRoot)) searchDirs.push(wfRoot);
+  }
+  const approvals = loadApprovals(resolved.definition.name, searchDirs);
+
   return inspectWorkflow(resolved.definition, {
     ...(parsed.maxGates === undefined ? {} : { maxGates: parsed.maxGates }),
     ...(parsed.maxLoops === undefined ? {} : { maxLoops: parsed.maxLoops }),
     noManualEffects: parsed.noManualEffects,
     ...(parsed.maxPaths === undefined ? {} : { maxPaths: parsed.maxPaths }),
     ...(probe === undefined ? {} : { probe }),
+    ...(approvals === undefined ? {} : { approvals }),
   });
 }
 
 function exitCodeForInspections(inspections: WorkflowInspection[], strict: boolean): number {
+  let incomplete = false;
   for (const inspection of inspections) {
     if (inspection.verdict === "UNFIT TO RUN") return 1;
     if (strict && inspection.findings.some((f) => f.severity === "warn")) return 1;
+    if (inspection.verdict === "INCOMPLETE") incomplete = true;
   }
-  return 0;
+  return incomplete ? 3 : 0;
 }
 
 /**
@@ -208,6 +285,7 @@ export async function runCheckCommand(
 
   const resolve = deps.resolve ?? resolveWorkflowRef;
   const discover = deps.discover ?? discoverWorkflows;
+  const loadApprovals = deps.loadApprovals ?? loadCommittedApprovals;
 
   try {
     if (parsed.all) {
@@ -220,7 +298,7 @@ export async function runCheckCommand(
       }
       const inspections: WorkflowInspection[] = [];
       for (const wf of discovered) {
-        inspections.push(await checkSingleRef(wf.ref, parsed, resolve));
+        inspections.push(await checkSingleRef(wf.ref, parsed, resolve, loadApprovals));
       }
       if (parsed.json) {
         io.stdout(`${JSON.stringify(inspections, null, 2)}\n`);
@@ -262,7 +340,7 @@ export async function runCheckCommand(
       targetRef = picked;
     }
 
-    const inspection = await checkSingleRef(targetRef, parsed, resolve);
+    const inspection = await checkSingleRef(targetRef, parsed, resolve, loadApprovals);
 
     if (parsed.mermaid) {
       io.stdout(`${renderInspectionMermaid(inspection)}\n`);

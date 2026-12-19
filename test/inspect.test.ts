@@ -97,8 +97,47 @@ function sampleWorkflow() {
   });
 }
 
+function boundedRepairWorkflow() {
+  return defineWorkflow({
+    name: "bounded-repair",
+    startAt: "prepare",
+    maxSteps: 12,
+    nodes: {
+      prepare: compute({ run: () => ({ ok: true }) }),
+      check: action({
+        effect: idempotentEffect("demo.check"),
+        run: () => ({ failures: [], route: "done" }),
+      }),
+      repair: agent({
+        agent: "claude",
+        model: "sonnet",
+        allowedTools: ["Read", "Edit", "Bash"],
+        prompt: ({ results }) => `Repair the failed check error: ${results.check?.error ?? ""}`,
+      }),
+      done: compute({ run: () => ({ finished: true }) }),
+    },
+    edges: [
+      { from: "prepare", to: "check" },
+      {
+        from: "check",
+        switch: {
+          on: "$result.outcome",
+          cases: { ok: "done", failed: "repair" },
+        },
+      },
+      {
+        from: "repair",
+        switch: {
+          on: "$result.outcome",
+          cases: { ok: "check", failed: "repair" },
+        },
+      },
+    ],
+  });
+}
+
 describe("inspectWorkflow", () => {
-  it("inventories gates, enforcement, effects, throws, and keeps hardstops as INFO", () => {
+  it("blocks unhandled failures, failure paths with no fixer turn, and unbounded loops", () => {
     const result = inspectWorkflow(sampleWorkflow());
 
     expect(result.name).toBe("sample-check");
@@ -106,40 +145,131 @@ describe("inspectWorkflow", () => {
     expect(result.nodeCount).toBe(7);
     expect(result.edgeCount).toBe(6);
 
-    // Gate missing-choice is a blocking error
+    // Gate missing-choice is a blocker
     expect(result.gates).toHaveLength(1);
     expect(result.gates[0]?.missingChoiceEdges).toEqual(["reject"]);
     expect(
       result.findings.some((f) => f.code === "gate-missing-choice-edge" && f.severity === "error"),
     ).toBe(true);
 
-    // Hardstops and manualEffects are INFO (factual visibility, not blocking warnings)
-    const manualFinding = result.findings.find(
-      (f) => f.code === "manual-effect-hardstop" && f.nodeId === "deploy",
-    );
-    expect(manualFinding?.severity).toBe("info");
-    const unhandledDeploy = result.findings.find(
-      (f) => f.code === "unhandled-failure" && f.nodeId === "deploy",
-    );
-    expect(unhandledDeploy?.severity).toBe("info");
+    // Unhandled failure on deploy/plan blocks; `check -> failed -> recover (compute)` has no fixer turn -> blocks
     expect(
-      result.findings.some((f) => f.code === "unhandled-failure" && f.nodeId === "check"),
-    ).toBe(false);
+      result.findings.some(
+        (f) => f.code === "unhandled-failure" && f.nodeId === "deploy" && f.severity === "error",
+      ),
+    ).toBe(true);
+    expect(
+      result.findings.some(
+        (f) => f.code === "failure-no-fixer-turn" && f.nodeId === "check" && f.severity === "error",
+      ),
+    ).toBe(true);
 
-    // Enforcement & retries inventory
-    expect(result.enforcement.retryLoops).toHaveLength(1);
+    // Unbounded loop (no maxSteps) blocks
+    expect(
+      result.findings.some((f) => f.code === "cycle-unbounded" && f.severity === "error"),
+    ).toBe(true);
+
+    // manualEffect itself stays INFO unless --no-manual-effects
+    expect(
+      result.findings.find((f) => f.code === "manual-effect-hardstop" && f.nodeId === "deploy")
+        ?.severity,
+    ).toBe("info");
+
+    // Enforcement & retries inventory keeps the loop listed
+    expect(result.enforcement.retryLoops.length).toBeGreaterThanOrEqual(1);
     expect(result.enforcement.manualHardstops).toEqual(["deploy"]);
-    expect(result.enforcement.judges.some((j) => j.nodeId === "gate" && j.kind === "gate")).toBe(
-      true,
-    );
-    expect(result.enforcement.judges.some((j) => j.nodeId === "assess" && j.kind === "throw")).toBe(
-      true,
-    );
-
-    // Explicit throw detection
     expect(result.throws).toEqual(
       expect.arrayContaining([expect.objectContaining({ nodeId: "assess", callback: "run" })]),
     );
+  });
+
+  it("allows a bounded repair loop by default when fixer has edit tools and fix intent", () => {
+    const result = inspectWorkflow(boundedRepairWorkflow());
+    expect(result.findings.filter((f) => f.severity === "error")).toEqual([]);
+    expect(result.enforcement.retryLoops.length).toBeGreaterThanOrEqual(1);
+    expect(result.verdict).toBe("INCOMPLETE");
+    expect(result.verdictDetail).toContain("4 of 5 known-failure checks NOT RUN");
+  });
+
+  it("blocks fixer agents with no edit tools or no stated fix intent", () => {
+    const weakFixer = defineWorkflow({
+      name: "weak-fixer",
+      startAt: "check",
+      maxSteps: 10,
+      nodes: {
+        check: action({
+          effect: idempotentEffect("weak.check"),
+          run: () => ({ ok: true }),
+        }),
+        repair: agent({
+          agent: "claude",
+          model: "sonnet",
+          allowedTools: ["Read"],
+          prompt: () => "Look around the workspace.",
+        }),
+        done: compute({ run: () => ({ ok: true }) }),
+      },
+      edges: [
+        {
+          from: "check",
+          switch: { on: "$result.outcome", cases: { ok: "done", failed: "repair" } },
+        },
+        {
+          from: "repair",
+          switch: { on: "$result.outcome", cases: { ok: "check", failed: "repair" } },
+        },
+      ],
+    });
+
+    const result = inspectWorkflow(weakFixer);
+    expect(result.verdict).toBe("UNFIT TO RUN");
+    expect(
+      result.findings.some(
+        (f) => f.code === "fixer-cannot-edit" && f.nodeId === "repair" && f.severity === "error",
+      ),
+    ).toBe(true);
+    expect(
+      result.findings.some(
+        (f) => f.code === "fixer-no-intent" && f.nodeId === "repair" && f.severity === "error",
+      ),
+    ).toBe(true);
+  });
+
+  it("honors committed approval exceptions and ignores uncommitted ones", () => {
+    const wf = defineWorkflow({
+      name: "needs-approval",
+      startAt: "step",
+      nodes: {
+        step: action({
+          effect: idempotentEffect("demo.step"),
+          run: () => ({ ok: true }),
+        }),
+      },
+      edges: [],
+    });
+
+    // Without approvals -> blocked on unhandled-failure
+    expect(inspectWorkflow(wf).verdict).toBe("UNFIT TO RUN");
+
+    // With committed approval -> downgraded to INFO (INCOMPLETE until --run)
+    const approved = inspectWorkflow(wf, {
+      approvals: {
+        allowFindings: ["unhandled-failure:step"],
+        reason: "Sab approved single-step action",
+      },
+    });
+    expect(approved.verdict).toBe("INCOMPLETE");
+    expect(approved.findings.some((f) => f.message.includes("[APPROVED"))).toBe(true);
+
+    // With uncommitted warning -> still blocked
+    const dirty = inspectWorkflow(wf, {
+      approvals: {
+        allowFindings: [],
+        uncommittedWarning: "Ignoring uncommitted approval file",
+      },
+    });
+    expect(dirty.verdict).toBe("UNFIT TO RUN");
+    expect(dirty.findings.some((f) => f.code === "approval-file-uncommitted")).toBe(true);
   });
 
   it("detects unwelcomed switch routes, bare return undefined, and run-3 undefined JSON properties", () => {
@@ -239,27 +369,19 @@ describe("inspectWorkflow", () => {
     expect(mermaid).toContain("$result.outcome=failed");
   });
 
-  it("blocks retry loops by default and enforces --max-gates, --max-loops, and --no-manual-effects", () => {
-    const defaultResult = inspectWorkflow(sampleWorkflow());
-    expect(defaultResult.verdict).toBe("UNFIT TO RUN");
+  it("enforces optional --max-gates, --max-loops, and --no-manual-effects policies", () => {
+    const bounded = inspectWorkflow(boundedRepairWorkflow(), { maxLoops: 0 });
+    expect(bounded.verdict).toBe("UNFIT TO RUN");
     expect(
-      defaultResult.findings.some((f) => f.code === "policy-max-loops" && f.severity === "error"),
+      bounded.findings.some((f) => f.code === "policy-max-loops" && f.severity === "error"),
     ).toBe(true);
-
-    const allowedLoop = inspectWorkflow(sampleWorkflow(), { maxLoops: 1 });
-    expect(allowedLoop.findings.some((f) => f.code === "policy-max-loops")).toBe(false);
 
     const result = inspectWorkflow(sampleWorkflow(), {
       maxGates: 0,
-      maxLoops: 0,
       noManualEffects: true,
     });
-
     expect(
       result.findings.some((f) => f.code === "policy-max-gates" && f.severity === "error"),
-    ).toBe(true);
-    expect(
-      result.findings.some((f) => f.code === "policy-max-loops" && f.severity === "error"),
     ).toBe(true);
     expect(
       result.findings.some((f) => f.code === "policy-no-manual-effects" && f.severity === "error"),
@@ -269,9 +391,10 @@ describe("inspectWorkflow", () => {
 
 describe("runWorkflowProbe", () => {
   it("catches invalid input (F-028), strict JSON undefined output (F-041), and check failures (F-035)", async () => {
-    const wf = defineWorkflow({
-      name: "probe-target",
+    const validWf = defineWorkflow({
+      name: "probe-valid",
       startAt: "prepare",
+      maxSteps: 10,
       input: (raw) => {
         if (
           !raw ||
@@ -284,43 +407,36 @@ describe("runWorkflowProbe", () => {
       },
       nodes: {
         prepare: compute({ run: ({ input }) => ({ repo: (input as { repo: string }).repo }) }),
-        badJson: compute({ run: () => ({ ok: true, missing: undefined }) }),
-        failingCheck: action({
-          effect: idempotentEffect("probe.check"),
-          run: () => ({ failures: ["74 tests failed on base"] }),
-        }),
         passingCheck: action({
           effect: idempotentEffect("probe.pass"),
           run: () => ({ failures: [], route: "done" }),
+        }),
+        browser: action({
+          effect: idempotentEffect("probe.browser"),
+          run: () => ({ ok: true }),
+        }),
+        repair: agent({
+          agent: "claude",
+          model: "sonnet",
+          allowedTools: ["Read", "Edit"],
+          prompt: ({ results }) => `Fix failure: ${results.passingCheck?.error ?? ""}`,
         }),
         done: compute({ run: () => ({ ok: true }) }),
       },
       edges: [
         { from: "prepare", to: "passingCheck" },
-        { from: "passingCheck", switch: { on: "$.route", cases: { done: "done" } } },
-        { from: "badJson", to: "done" },
-        { from: "failingCheck", to: "done" },
-      ],
-    });
-
-    // Build a reachable version of wf for each probe scenario
-    const validWf = defineWorkflow({
-      name: "probe-valid",
-      startAt: "prepare",
-      input: wf.input!,
-      nodes: {
-        prepare: wf.nodes.prepare!,
-        passingCheck: wf.nodes.passingCheck!,
-        browser: action({
-          effect: idempotentEffect("probe.browser"),
-          run: () => ({ ok: true }),
-        }),
-        done: wf.nodes.done!,
-      },
-      edges: [
-        { from: "prepare", to: "passingCheck" },
-        { from: "passingCheck", switch: { on: "$.route", cases: { done: "browser" } } },
-        { from: "browser", to: "done" },
+        {
+          from: "passingCheck",
+          switch: { on: "$result.outcome", cases: { ok: "browser", failed: "repair" } },
+        },
+        {
+          from: "browser",
+          switch: { on: "$result.outcome", cases: { ok: "done", failed: "repair" } },
+        },
+        {
+          from: "repair",
+          switch: { on: "$result.outcome", cases: { ok: "passingCheck", failed: "repair" } },
+        },
       ],
     });
 
@@ -355,7 +471,7 @@ describe("runWorkflowProbe", () => {
     const badJsonWf = defineWorkflow({
       name: "probe-bad-json",
       startAt: "badJson",
-      nodes: { badJson: wf.nodes.badJson! },
+      nodes: { badJson: compute({ run: () => ({ ok: true, missing: undefined }) }) },
       edges: [],
     });
     const badJsonProbe = await runWorkflowProbe(badJsonWf, { nodeIds: ["badJson"] });
@@ -365,7 +481,12 @@ describe("runWorkflowProbe", () => {
     const redBaseWf = defineWorkflow({
       name: "probe-red-base",
       startAt: "failingCheck",
-      nodes: { failingCheck: wf.nodes.failingCheck! },
+      nodes: {
+        failingCheck: action({
+          effect: idempotentEffect("probe.check"),
+          run: () => ({ failures: ["74 tests failed on base"] }),
+        }),
+      },
       edges: [],
     });
     const redBaseProbe = await runWorkflowProbe(redBaseWf, { nodeIds: ["failingCheck"] });
@@ -410,15 +531,44 @@ describe("check CLI command", () => {
     expect(() => parseCheckArgs(["a.ts", "--input", "{bad"])).toThrow(/Invalid JSON/);
   });
 
-  it("returns exit code 0 on clean workflow and 1 on blocker/policy failure", async () => {
+  it("exits 3 on INCOMPLETE, 1 on UNFIT TO RUN, and 0 only when all checks pass", async () => {
     const clean = defineWorkflow({
       name: "clean-flow",
-      startAt: "a",
+      startAt: "prepare",
+      maxSteps: 10,
       nodes: {
-        a: compute({ run: () => ({ ok: true }) }),
-        b: compute({ run: () => ({ done: true }) }),
+        prepare: compute({ run: () => ({ ok: true }) }),
+        check: action({
+          effect: idempotentEffect("clean.check"),
+          run: () => ({ failures: [] }),
+        }),
+        browser: action({
+          effect: idempotentEffect("clean.browser"),
+          run: () => ({ ok: true }),
+        }),
+        repair: agent({
+          agent: "claude",
+          model: "sonnet",
+          allowedTools: ["Read", "Edit"],
+          prompt: ({ results }) => `Repair error: ${results.check?.error ?? ""}`,
+        }),
+        done: compute({ run: () => ({ done: true }) }),
       },
-      edges: [{ from: "a", to: "b" }],
+      edges: [
+        { from: "prepare", to: "check" },
+        {
+          from: "check",
+          switch: { on: "$result.outcome", cases: { ok: "browser", failed: "repair" } },
+        },
+        {
+          from: "browser",
+          switch: { on: "$result.outcome", cases: { ok: "done", failed: "repair" } },
+        },
+        {
+          from: "repair",
+          switch: { on: "$result.outcome", cases: { ok: "check", failed: "repair" } },
+        },
+      ],
     });
 
     let stdout = "";
@@ -431,8 +581,11 @@ describe("check CLI command", () => {
         stderr += t;
       },
     };
+    const noApprovals = () => undefined;
 
-    const codeOk = await runCheckCommand(["clean", "--paths"], io, {
+    // Static-only run -> INCOMPLETE -> exits non-zero (3)
+    const codeIncomplete = await runCheckCommand(["clean", "--paths"], io, {
+      loadApprovals: noApprovals,
       resolve: async () => ({
         definition: clean,
         source: { kind: "file", path: "/tmp/clean.workflow.ts", hash: "abc" },
@@ -440,14 +593,28 @@ describe("check CLI command", () => {
         sourceKind: "path",
       }),
     });
-    expect(codeOk).toBe(0);
+    expect(codeIncomplete).toBe(3);
     expect(stderr).toBe("");
     expect(stdout).toContain("Verdict:  INCOMPLETE — 4 of 5 known-failure checks NOT RUN");
-    expect(stdout).toContain("Enforcement & Retries:");
-    expect(stdout).toContain("Known-Failure Checks:");
 
+    // Full probe run -> NO BLOCKERS DETECTED -> exits 0
     stdout = "";
-    const codeFail = await runCheckCommand(["sample", "--max-loops", "0", "--json"], io, {
+    const codePass = await runCheckCommand(["clean", "--run", "prepare,check,browser"], io, {
+      loadApprovals: noApprovals,
+      resolve: async () => ({
+        definition: clean,
+        source: { kind: "file", path: "/tmp/clean.workflow.ts", hash: "abc" },
+        sources: [],
+        sourceKind: "path",
+      }),
+    });
+    expect(codePass).toBe(0);
+    expect(stdout).toContain("Verdict:  NO BLOCKERS DETECTED");
+
+    // Blockers -> UNFIT TO RUN -> exits 1
+    stdout = "";
+    const codeFail = await runCheckCommand(["sample", "--json"], io, {
+      loadApprovals: noApprovals,
       resolve: async () => ({
         definition: sampleWorkflow(),
         source: { kind: "file", path: "/tmp/sample.workflow.ts", hash: "def" },
@@ -458,15 +625,13 @@ describe("check CLI command", () => {
     expect(codeFail).toBe(1);
     const parsedJson = JSON.parse(stdout);
     expect(parsedJson.verdict).toBe("UNFIT TO RUN");
-    expect(parsedJson.findings.some((f: { code: string }) => f.code === "policy-max-loops")).toBe(
-      true,
-    );
 
-    // No-arg interactive picker picks item #1
+    // No-arg interactive picker picks item #1 (exits 3 on INCOMPLETE)
     stdout = "";
     stderr = "";
     const codePick = await runCheckCommand([], io, {
       isTty: true,
+      loadApprovals: noApprovals,
       discover: async () => [
         { name: "clean-flow", ref: "/tmp/clean.workflow.ts", source: "project" },
       ],
@@ -478,7 +643,7 @@ describe("check CLI command", () => {
         sourceKind: "path",
       }),
     });
-    expect(codePick).toBe(0);
+    expect(codePick).toBe(3);
     expect(stdout).toContain("Workflow: clean-flow");
   });
 });

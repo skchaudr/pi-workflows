@@ -27,14 +27,18 @@ export type InspectionFindingCode =
   | "manual-effect-hardstop"
   | "untracked-action-effect"
   | "unhandled-failure"
+  | "failure-no-fixer-turn"
   | "unhandled-timeout"
   | "explicit-throw"
   | "bare-return-undefined"
   | "unwelcomed-switch-route"
   | "json-roundtrip-undefined"
+  | "fixer-cannot-edit"
+  | "fixer-no-intent"
   | "agent-no-validate"
   | "agent-broad-tools"
   | "cycle-unbounded"
+  | "approval-file-uncommitted"
   | "policy-max-gates"
   | "policy-max-loops"
   | "policy-no-manual-effects"
@@ -159,12 +163,20 @@ export type ProbeReport = {
   steps: ProbeStepReport[];
 };
 
+export type WorkflowApprovalExceptions = {
+  allowFindings: string[];
+  reason?: string;
+  sourcePath?: string;
+  uncommittedWarning?: string;
+};
+
 export type WorkflowInspectionOptions = {
   maxGates?: number;
   maxLoops?: number;
   noManualEffects?: boolean;
   maxPaths?: number;
   probe?: ProbeReport;
+  approvals?: WorkflowApprovalExceptions;
 };
 
 export type WorkflowInspection = {
@@ -192,6 +204,24 @@ export type WorkflowInspection = {
 const HARDSTOP_STATE = "__HARDSTOP__";
 const DEFAULT_MAX_PATHS = 250;
 const BROAD_TOOLS = new Set(["Bash", "bash", "Shell", "shell", "Execute", "execute"]);
+const EDIT_CAPABLE_TOOLS = new Set([
+  "Edit",
+  "edit",
+  "Write",
+  "write",
+  "MultiEdit",
+  "NotebookEdit",
+  "Patch",
+  "patch",
+  "Bash",
+  "bash",
+  "Shell",
+  "shell",
+  "Execute",
+  "execute",
+]);
+const FIXER_NAME_PATTERN = /\b(repair|fix|fixer|recover|remediate|heal|patch)\b/i;
+const REVIEWER_NAME_PATTERN = /\b(review|scout|inspect|audit|judge|check|verify)\b/i;
 
 /**
  * Validate and inspect a workflow definition:
@@ -248,10 +278,10 @@ export function inspectWorkflow(
         });
         if (!handlesFailure) {
           findings.push({
-            severity: "warn",
+            severity: "error",
             code: "explicit-throw",
             nodeId,
-            message: `Compute node "${nodeId}" can throw (${nodeThrows[0]?.snippet}) and has no $result.outcome failure edge.`,
+            message: `Compute node "${nodeId}" can throw (${nodeThrows[0]?.snippet}) and has no $result.outcome failure edge to a fixer agent.`,
           });
         }
       }
@@ -293,25 +323,73 @@ export function inspectWorkflow(
     }
   }
 
+  // Verify that every $result.outcome = failed edge can actually reach a fixer agent turn.
+  for (const [nodeId, edge] of edgeByFrom.entries()) {
+    if ("switch" in edge && edge.switch.on === "$result.outcome") {
+      const failedTarget = edge.switch.cases.failed;
+      if (failedTarget && !canReachAgent(executable, edgeByFrom, failedTarget)) {
+        findings.push({
+          severity: "error",
+          code: "failure-no-fixer-turn",
+          nodeId,
+          message: `Node "${nodeId}" routes $result.outcome=failed to "${failedTarget}", which ends without any fixer agent turn.`,
+        });
+      }
+    }
+  }
+
+  // Check fixer/repair agents: must have edit-capable tools and stated fix intent.
+  const fixerNodes = identifyFixerAgents(executable, edgeByFrom, paths.cycles);
+  for (const nodeId of fixerNodes) {
+    const node = executable.nodes[nodeId];
+    if (!node || node.nodeType !== "agent") continue;
+    const tools = node.allowedTools;
+    const canEdit =
+      tools === undefined ||
+      tools.some((tool) => {
+        const base = tool.split("(")[0]?.trim() ?? tool;
+        return EDIT_CAPABLE_TOOLS.has(base);
+      });
+    if (!canEdit) {
+      findings.push({
+        severity: "error",
+        code: "fixer-cannot-edit",
+        nodeId,
+        message: `Fixer agent "${nodeId}" has no edit-capable tools (allowedTools=[${(tools ?? []).join(", ")}]) — it can only observe and cannot fix failures.`,
+      });
+    }
+
+    const callbacks = callbacksByNode.get(nodeId) ?? extractNodeCallbacks(node);
+    const promptCb = callbacks.find((c) => c.name === "prompt");
+    if (promptCb && !promptHasFixIntent(promptCb.fn.toString())) {
+      findings.push({
+        severity: "error",
+        code: "fixer-no-intent",
+        nodeId,
+        message: `Fixer agent "${nodeId}" prompt does not reference failure/error context or state what to fix.`,
+      });
+    }
+  }
+
   for (const cycle of paths.cycles) {
     if (!cycle.hasExit) {
       findings.push({
         severity: "error",
         code: "cycle-unbounded",
         ...(cycle.nodes[0] === undefined ? {} : { nodeId: cycle.nodes[0] }),
-        message: `Cycle [${cycle.nodes.join(" -> ")}] has no outgoing exit edge.`,
+        message: `Loop [${cycle.nodes.join(" -> ")}] has no outgoing exit edge.`,
       });
     } else if (executable.maxSteps === undefined) {
       findings.push({
-        severity: "info",
+        severity: "error",
         code: "cycle-unbounded",
         ...(cycle.nodes[0] === undefined ? {} : { nodeId: cycle.nodes[0] }),
-        message: `Cycle [${cycle.nodes.join(" -> ")}] has an exit edge, but workflow declares no explicit maxSteps bound.`,
+        message: `Loop [${cycle.nodes.join(" -> ")}] has no cap — declare maxSteps on the workflow to bound retries.`,
       });
     }
   }
 
-  // Policy caps (retry loops block by default unless --max-loops <n> is explicitly passed).
+  // Policy caps (bounded retry loops are allowed by default; --max-loops is optional).
   if (options.maxGates !== undefined && gates.length > options.maxGates) {
     findings.push({
       severity: "error",
@@ -320,13 +398,12 @@ export function inspectWorkflow(
     });
   }
 
-  const effectiveMaxLoops = options.maxLoops ?? 0;
-  if (paths.cycles.length > effectiveMaxLoops) {
+  if (options.maxLoops !== undefined && paths.cycles.length > options.maxLoops) {
     const loopList = paths.cycles.map((c) => c.nodes.join(" -> ")).join("; ");
     findings.push({
       severity: "error",
       code: "policy-max-loops",
-      message: `Retry loop detected (${loopList}): ${paths.cycles.length} loop(s) exceed limit ${effectiveMaxLoops} (pass --max-loops ${paths.cycles.length} if approved).`,
+      message: `Policy violation: workflow has ${paths.cycles.length} retry loop(s) (${loopList}), exceeding --max-loops ${options.maxLoops}.`,
     });
   }
 
@@ -346,6 +423,17 @@ export function inspectWorkflow(
   // Merge live probe findings if a probe ran.
   if (options.probe) {
     appendProbeFindings(options.probe, findings);
+  }
+
+  // Apply committed approval exceptions (never via CLI bypass flags).
+  if (options.approvals?.uncommittedWarning) {
+    findings.push({
+      severity: "warn",
+      code: "approval-file-uncommitted",
+      message: options.approvals.uncommittedWarning,
+    });
+  } else if (options.approvals && options.approvals.allowFindings.length > 0) {
+    applyCommittedApprovals(findings, options.approvals);
   }
 
   const enforcement: EnforcementInventory = {
@@ -743,6 +831,94 @@ function buildRegistryScoreboard(
   ];
 }
 
+function canReachAgent(
+  workflow: WorkflowDefinition,
+  edgeByFrom: Map<string, WorkflowEdge>,
+  startNode: string,
+): boolean {
+  const visited = new Set<string>();
+  const queue = [startNode];
+  while (queue.length > 0) {
+    const id = queue.shift() as string;
+    if (visited.has(id)) continue;
+    visited.add(id);
+    const node = workflow.nodes[id];
+    if (!node) continue;
+    if (node.nodeType === "agent") return true;
+    const edge = edgeByFrom.get(id);
+    if (!edge) continue;
+    const targets = "to" in edge ? [edge.to] : Object.values(edge.switch.cases);
+    for (const target of targets) {
+      if (!visited.has(target)) queue.push(target);
+    }
+  }
+  return false;
+}
+
+function identifyFixerAgents(
+  workflow: WorkflowDefinition,
+  edgeByFrom: Map<string, WorkflowEdge>,
+  cycles: CycleInfo[],
+): string[] {
+  const fixers = new Set<string>();
+
+  // 1. Agents explicitly named as repair/fix/recover/patch nodes.
+  for (const [nodeId, node] of Object.entries(workflow.nodes)) {
+    if (node.nodeType === "agent" && FIXER_NAME_PATTERN.test(nodeId)) {
+      fixers.add(nodeId);
+    }
+  }
+
+  // 2. Non-reviewer agents targeted directly by a $result.outcome=failed edge or retry switch.
+  const cycleNodeSet = new Set(cycles.flatMap((c) => c.nodes));
+  for (const edge of edgeByFrom.values()) {
+    if (!("switch" in edge)) continue;
+    const targets: string[] = [];
+    if (edge.switch.on === "$result.outcome") {
+      if (edge.switch.cases.failed) targets.push(edge.switch.cases.failed);
+      if (edge.switch.cases.timed_out) targets.push(edge.switch.cases.timed_out);
+    } else if (cycleNodeSet.has(edge.from)) {
+      for (const [key, target] of Object.entries(edge.switch.cases)) {
+        if (cycleNodeSet.has(target) && FIXER_NAME_PATTERN.test(key)) {
+          targets.push(target);
+        }
+      }
+    }
+    for (const target of targets) {
+      const node = workflow.nodes[target];
+      if (node?.nodeType === "agent" && !REVIEWER_NAME_PATTERN.test(target)) {
+        fixers.add(target);
+      }
+    }
+  }
+
+  return [...fixers];
+}
+
+function promptHasFixIntent(source: string): boolean {
+  const cleaned = stripComments(source);
+  const referencesContext = /\b(outputs|results|input)\b/.test(cleaned);
+  const statesFixIntent =
+    /\b(fix|repair|defect|error|fail|issue|broken|diagnose|resolve|recover)\b/i.test(cleaned);
+  return referencesContext && statesFixIntent;
+}
+
+function applyCommittedApprovals(
+  findings: InspectionFinding[],
+  approvals: WorkflowApprovalExceptions,
+): void {
+  const allowSet = new Set(approvals.allowFindings);
+  const tag = approvals.reason ? ` (${approvals.reason})` : "";
+  for (const finding of findings) {
+    if (finding.severity !== "error") continue;
+    const byNode = finding.nodeId ? `${finding.code}:${finding.nodeId}` : undefined;
+    if (allowSet.has(finding.code) || (byNode !== undefined && allowSet.has(byNode))) {
+      finding.severity = "info";
+      finding.message = `[APPROVED${tag}] ${finding.message}`;
+    }
+  }
+}
+
 function suggestSafeProbeNodes(workflow: WorkflowDefinition): string[] {
   const candidates: string[] = [];
   for (const [nodeId, node] of Object.entries(workflow.nodes)) {
@@ -912,10 +1088,10 @@ function inspectActionNode(
 
   if (!handlesFailure) {
     findings.push({
-      severity: "info",
+      severity: "error",
       code: "unhandled-failure",
       nodeId,
-      message: `${actionKind === "shell" ? "Shell" : "Action"} "${nodeId}" has no $result.outcome "failed" edge — errors hard-stop the run.`,
+      message: `${actionKind === "shell" ? "Shell" : "Action"} "${nodeId}" has no $result.outcome "failed" edge — failure aborts the run with no fixer agent turn.`,
     });
   } else if (!handlesTimeout) {
     findings.push({
@@ -975,10 +1151,10 @@ function inspectAgentNode(
 
   if (!handlesFailure) {
     findings.push({
-      severity: "info",
+      severity: "error",
       code: "unhandled-failure",
       nodeId,
-      message: `Agent "${nodeId}" has no $result.outcome "failed" edge — errors hard-stop the run.`,
+      message: `Agent "${nodeId}" has no $result.outcome "failed" edge — failure aborts the run with no fixer agent turn.`,
     });
   } else if (!handlesTimeout) {
     findings.push({

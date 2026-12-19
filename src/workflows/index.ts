@@ -323,6 +323,7 @@ export {
   type RegistryCheckStatus,
   type StateTransition,
   type ThrowSite,
+  type WorkflowApprovalExceptions,
   type WorkflowInspection,
   type WorkflowInspectionOptions,
   type WorkflowPath,
