@@ -1,17 +1,25 @@
 import { compileWorkflowDefinition, isCompiledWorkflow } from "./composition.js";
-import { validateWorkflowDefinition } from "./graph.js";
+import { assertJsonSerializable } from "./engine.js";
+import { errorMessage } from "./errors.js";
+import { resolveNext, validateWorkflowDefinition } from "./graph.js";
+import { runShellAction } from "./shell.js";
 import type {
   ActionNodeDefinition,
   AgentNodeDefinition,
   CheckpointNodeDefinition,
   ComputeNodeDefinition,
+  WorkflowActionContext,
   WorkflowDefinition,
   WorkflowEdge,
   WorkflowEffectRecovery,
+  WorkflowNodeContext,
   WorkflowNodeDefinition,
+  WorkflowNodeResult,
+  WorkflowRunState,
 } from "./types.js";
 
 export type InspectionSeverity = "error" | "warn" | "info";
+export type InspectionVerdict = "UNFIT TO RUN" | "NO BLOCKERS DETECTED";
 
 export type InspectionFindingCode =
   | "gate-missing-choice-edge"
@@ -21,11 +29,20 @@ export type InspectionFindingCode =
   | "unhandled-failure"
   | "unhandled-timeout"
   | "explicit-throw"
+  | "bare-return-undefined"
+  | "unwelcomed-switch-route"
+  | "json-roundtrip-undefined"
   | "agent-no-validate"
   | "agent-broad-tools"
   | "cycle-unbounded"
   | "policy-max-gates"
-  | "policy-no-manual-effects";
+  | "policy-max-loops"
+  | "policy-no-manual-effects"
+  | "probe-input-invalid"
+  | "probe-node-failed"
+  | "probe-json-roundtrip"
+  | "probe-switch-unwelcomed"
+  | "probe-check-failures";
 
 export type InspectionFinding = {
   severity: InspectionSeverity;
@@ -70,6 +87,34 @@ export type ThrowSite = {
   snippet: string;
 };
 
+export type EnforcementLoop = {
+  nodes: string[];
+  hasExit: boolean;
+};
+
+export type EnforcementJudge = {
+  nodeId: string;
+  kind: "gate" | "validate" | "throw" | "retry-switch";
+  detail: string;
+};
+
+export type EnforcementInventory = {
+  retryLoops: EnforcementLoop[];
+  judges: EnforcementJudge[];
+  manualHardstops: string[];
+  terminals: string[];
+};
+
+export type RegistryCheckStatus = "CHECKED (PASS)" | "CHECKED (FAIL)" | "NOT CHECKED";
+
+export type RegistryCheckEntry = {
+  id: string;
+  class: "STATIC" | "DRY-RUN" | "BASE-RUN" | "REAL-TARGET";
+  title: string;
+  status: RegistryCheckStatus;
+  detail: string;
+};
+
 export type StateTransition = {
   from: string;
   event: string;
@@ -99,13 +144,31 @@ export type PathAnalysis = {
   transitions: StateTransition[];
 };
 
+export type ProbeStepReport = {
+  nodeId: string;
+  outcome: "ok" | "failed";
+  durationMs: number;
+  jsonRoundTrip: "ok" | "failed" | "skipped";
+  nextNode?: string | null;
+  error?: string;
+};
+
+export type ProbeReport = {
+  inputValid: boolean;
+  inputError?: string;
+  steps: ProbeStepReport[];
+};
+
 export type WorkflowInspectionOptions = {
   maxGates?: number;
+  maxLoops?: number;
   noManualEffects?: boolean;
   maxPaths?: number;
+  probe?: ProbeReport;
 };
 
 export type WorkflowInspection = {
+  verdict: InspectionVerdict;
   name: string;
   title?: string;
   startAt: string;
@@ -113,12 +176,15 @@ export type WorkflowInspection = {
   nodeCount: number;
   edgeCount: number;
   nodeTypes: Record<string, number>;
+  enforcement: EnforcementInventory;
+  registry: RegistryCheckEntry[];
   gates: GateInfo[];
   effects: EffectInfo[];
   agents: AgentInfo[];
   throws: ThrowSite[];
   findings: InspectionFinding[];
   paths: PathAnalysis;
+  probe?: ProbeReport;
 };
 
 const HARDSTOP_STATE = "__HARDSTOP__";
@@ -126,9 +192,12 @@ const DEFAULT_MAX_PATHS = 250;
 const BROAD_TOOLS = new Set(["Bash", "bash", "Shell", "shell", "Execute", "execute"]);
 
 /**
- * Validate and deeply inspect a workflow definition: inventory all gates,
- * effects, agents, and explicit throws; flag missing safety/backup edges and
- * policy violations; and enumerate reachable state-machine paths.
+ * Validate and inspect a workflow definition:
+ * - Enforcement & retry inventory (loops, judges, gates, manual hardstops)
+ * - Code-level abort detectors (unwelcomed switch routes, throws, bare returns,
+ *   and undefined fields that fail strict JSON round-trip)
+ * - Exhaustive state-machine path analysis
+ * - Compact 5-check registry scoreboard (CHECKED vs NOT CHECKED)
  */
 export function inspectWorkflow(
   workflow: WorkflowDefinition,
@@ -142,62 +211,118 @@ export function inspectWorkflow(
     edgeByFrom.set(edge.from, edge);
   }
 
-  const throwsByNode = collectWorkflowThrows(workflow);
+  const callbacksByNode = collectWorkflowCallbacks(workflow);
   const nodeTypes: Record<string, number> = {};
   const gates: GateInfo[] = [];
   const effects: EffectInfo[] = [];
   const agents: AgentInfo[] = [];
   const throws: ThrowSite[] = [];
   const findings: InspectionFinding[] = [];
+  const judges: EnforcementJudge[] = [];
 
   for (const [nodeId, node] of Object.entries(executable.nodes)) {
     const kind = nodeDisplayKind(node);
     nodeTypes[kind] = (nodeTypes[kind] ?? 0) + 1;
 
-    const nodeThrows = throwsByNode.get(nodeId) ?? scanNodeThrows(nodeId, node);
+    const callbacks = callbacksByNode.get(nodeId) ?? extractNodeCallbacks(node);
+    const nodeThrows = scanThrowsFromCallbacks(nodeId, callbacks);
     throws.push(...nodeThrows);
 
     const edge = edgeByFrom.get(nodeId);
     const { handlesFailure, handlesTimeout } = outcomeHandling(edge);
 
     if (node.nodeType === "checkpoint") {
-      inspectGateNode(nodeId, node, edge, gates, findings);
+      inspectGateNode(nodeId, node, edge, gates, findings, judges);
     } else if (node.nodeType === "action") {
       inspectActionNode(nodeId, node, handlesFailure, handlesTimeout, effects, findings);
     } else if (node.nodeType === "agent") {
-      inspectAgentNode(nodeId, node, handlesFailure, handlesTimeout, agents, findings);
+      inspectAgentNode(nodeId, node, handlesFailure, handlesTimeout, agents, findings, judges);
     } else if (node.nodeType === "compute") {
-      if (nodeThrows.length > 0 && !handlesFailure) {
-        findings.push({
-          severity: "warn",
-          code: "explicit-throw",
+      if (nodeThrows.length > 0) {
+        judges.push({
           nodeId,
-          message: `Compute node "${nodeId}" can throw (${nodeThrows[0]?.snippet}) and has no $result.outcome failure edge.`,
+          kind: "throw",
+          detail: nodeThrows[0]?.snippet ?? "throw",
         });
+        if (!handlesFailure) {
+          findings.push({
+            severity: "warn",
+            code: "explicit-throw",
+            nodeId,
+            message: `Compute node "${nodeId}" can throw (${nodeThrows[0]?.snippet}) and has no $result.outcome failure edge.`,
+          });
+        }
       }
+    }
+
+    // Check bare `return;` / `return undefined;` in output-producing callbacks.
+    checkBareUndefinedReturns(nodeId, callbacks, findings);
+
+    // Check unwelcomed switch routes (guard returns a literal not in switch.cases).
+    if (edge && "switch" in edge) {
+      checkUnwelcomedSwitchRoutes(nodeId, edge, callbacks, findings);
     }
   }
 
   const paths = analyzePaths(executable, edgeByFrom, throws, options.maxPaths ?? DEFAULT_MAX_PATHS);
 
+  // Path-aware strict JSON round-trip undefined-property audit.
+  const optionalUpstreamByNode = computeOptionalUpstream(paths.completionPaths);
+  for (const [nodeId, node] of Object.entries(executable.nodes)) {
+    const callbacks = callbacksByNode.get(nodeId) ?? extractNodeCallbacks(node);
+    const optionalUpstream = optionalUpstreamByNode.get(nodeId) ?? new Set<string>();
+    checkUndefinedObjectReturns(nodeId, callbacks, optionalUpstream, findings);
+  }
+
+  // Record nodes feeding a cycle back-edge as retry-switch judges.
+  const cycleNodeSet = new Set(paths.cycles.flatMap((c) => c.nodes));
+  for (const [nodeId, edge] of edgeByFrom.entries()) {
+    if ("switch" in edge && cycleNodeSet.has(nodeId)) {
+      const targets = Object.entries(edge.switch.cases);
+      const loopsBack = targets.filter(([, to]) => cycleNodeSet.has(to));
+      const leavesLoop = targets.filter(([, to]) => !cycleNodeSet.has(to));
+      if (loopsBack.length > 0 && leavesLoop.length > 0) {
+        judges.push({
+          nodeId,
+          kind: "retry-switch",
+          detail: `${edge.switch.on} -> loop:[${loopsBack.map(([k, v]) => `${k}=${v}`).join(", ")}]`,
+        });
+      }
+    }
+  }
+
   for (const cycle of paths.cycles) {
-    if (!cycle.hasExit || executable.maxSteps === undefined) {
+    if (!cycle.hasExit) {
       findings.push({
-        severity: cycle.hasExit ? "info" : "error",
+        severity: "error",
         code: "cycle-unbounded",
         ...(cycle.nodes[0] === undefined ? {} : { nodeId: cycle.nodes[0] }),
-        message: cycle.hasExit
-          ? `Cycle [${cycle.nodes.join(" -> ")}] has an exit edge, but workflow declares no explicit maxSteps bound.`
-          : `Cycle [${cycle.nodes.join(" -> ")}] has no outgoing exit edge.`,
+        message: `Cycle [${cycle.nodes.join(" -> ")}] has no outgoing exit edge.`,
+      });
+    } else if (executable.maxSteps === undefined) {
+      findings.push({
+        severity: "info",
+        code: "cycle-unbounded",
+        ...(cycle.nodes[0] === undefined ? {} : { nodeId: cycle.nodes[0] }),
+        message: `Cycle [${cycle.nodes.join(" -> ")}] has an exit edge, but workflow declares no explicit maxSteps bound.`,
       });
     }
   }
 
+  // Policy caps
   if (options.maxGates !== undefined && gates.length > options.maxGates) {
     findings.push({
       severity: "error",
       code: "policy-max-gates",
       message: `Policy violation: workflow has ${gates.length} gate(s), exceeding --max-gates ${options.maxGates}.`,
+    });
+  }
+
+  if (options.maxLoops !== undefined && paths.cycles.length > options.maxLoops) {
+    findings.push({
+      severity: "error",
+      code: "policy-max-loops",
+      message: `Policy violation: workflow has ${paths.cycles.length} retry loop(s), exceeding --max-loops ${options.maxLoops}.`,
     });
   }
 
@@ -214,7 +339,25 @@ export function inspectWorkflow(
     }
   }
 
+  // Merge live probe findings if a probe ran.
+  if (options.probe) {
+    appendProbeFindings(options.probe, findings);
+  }
+
+  const enforcement: EnforcementInventory = {
+    retryLoops: paths.cycles,
+    judges,
+    manualHardstops: effects.filter((e) => e.recovery === "manual").map((e) => e.nodeId),
+    terminals: paths.terminalNodes,
+  };
+
+  const registry = buildRegistryScoreboard(findings, options.probe);
+  const verdict: InspectionVerdict = findings.some((f) => f.severity === "error")
+    ? "UNFIT TO RUN"
+    : "NO BLOCKERS DETECTED";
+
   return {
+    verdict,
     name: executable.name,
     ...(typeof executable.title === "string"
       ? { title: executable.title }
@@ -226,13 +369,351 @@ export function inspectWorkflow(
     nodeCount: Object.keys(executable.nodes).length,
     edgeCount: executable.edges.length,
     nodeTypes,
+    enforcement,
+    registry,
     gates,
     effects,
     agents,
     throws,
     findings,
     paths,
+    ...(options.probe === undefined ? {} : { probe: options.probe }),
   };
+}
+
+/**
+ * Execute an explicit list of deterministic nodes (`compute`, `action`, `shell`)
+ * in order against the real worktree/target with strict JSON round-trip validation
+ * on every returned output. Never runs LLM `agent` or `checkpoint` nodes.
+ */
+export async function runWorkflowProbe(
+  workflow: WorkflowDefinition,
+  options: { nodeIds: string[]; input?: unknown; signal?: AbortSignal },
+): Promise<ProbeReport> {
+  const executable = isCompiledWorkflow(workflow) ? workflow : compileWorkflowDefinition(workflow);
+  validateWorkflowDefinition(executable);
+
+  let normalizedInput: unknown = options.input;
+  try {
+    if (executable.input) {
+      normalizedInput = await executable.input(options.input);
+    }
+    if (normalizedInput !== undefined) {
+      assertJsonSerializable(normalizedInput, "Workflow input");
+    }
+  } catch (error) {
+    return {
+      inputValid: false,
+      inputError: errorMessage(error),
+      steps: [],
+    };
+  }
+
+  const controller = new AbortController();
+  const signal = options.signal ?? controller.signal;
+  const outputs: Record<string, unknown> = {};
+  const results: Record<string, WorkflowNodeResult> = {};
+  const startedAt = new Date().toISOString();
+  const runId = `probe-${Date.now()}`;
+  const state: WorkflowRunState = {
+    schema: "pi-workflows.run-state.v1",
+    traceSeq: 0,
+    runId,
+    workflowName: executable.name,
+    status: "running",
+    currentNode: options.nodeIds[0] ?? executable.startAt,
+    startedAt,
+    updatedAt: startedAt,
+    input: normalizedInput,
+    outputs,
+    results,
+    steps: [],
+  };
+
+  const steps: ProbeStepReport[] = [];
+
+  for (const nodeId of options.nodeIds) {
+    const node = executable.nodes[nodeId];
+    if (!node) {
+      steps.push({
+        nodeId,
+        outcome: "failed",
+        durationMs: 0,
+        jsonRoundTrip: "skipped",
+        error: `Unknown node in --run: ${nodeId}`,
+      });
+      break;
+    }
+    if (node.nodeType === "agent" || node.nodeType === "checkpoint") {
+      steps.push({
+        nodeId,
+        outcome: "failed",
+        durationMs: 0,
+        jsonRoundTrip: "skipped",
+        error: `Probe --run only executes compute/action/shell nodes; refusing "${nodeId}" (${node.nodeType}).`,
+      });
+      break;
+    }
+
+    state.currentNode = nodeId;
+    const t0 = Date.now();
+    const baseCtx: WorkflowNodeContext = {
+      input: normalizedInput,
+      outputs,
+      results,
+      state,
+      signal,
+    };
+
+    try {
+      let output: unknown;
+      if (node.nodeType === "compute") {
+        output = await node.run(baseCtx);
+      } else if (node.nodeType === "notify") {
+        output = await node.message(baseCtx);
+      } else if (node.nodeType === "action") {
+        const actionCtx: WorkflowActionContext = {
+          ...baseCtx,
+          effect: {
+            type: node.effect?.type ?? `probe.${nodeId}`,
+            idempotencyKey: `${runId}:${nodeId}`,
+            recovery: node.effect?.recovery ?? "idempotent",
+          },
+          publishUpdate: async (u) => ({
+            updateId: `probe-${Date.now()}`,
+            seq: 1,
+            at: new Date().toISOString(),
+            type: u.type,
+            key: u.key,
+          }),
+        };
+        if ("exec" in node) {
+          const spec = await node.exec(actionCtx);
+          const shellRes = await runShellAction(spec, signal);
+          output = node.parse ? await node.parse(shellRes, actionCtx) : shellRes;
+        } else {
+          output = await node.run(actionCtx);
+        }
+      }
+
+      const durationMs = Date.now() - t0;
+
+      // Check strict JSON round-trip using the engine's exact validator.
+      try {
+        assertJsonSerializable(output, `Node ${nodeId} output`);
+      } catch (jsonErr) {
+        steps.push({
+          nodeId,
+          outcome: "failed",
+          durationMs,
+          jsonRoundTrip: "failed",
+          error: errorMessage(jsonErr),
+        });
+        break;
+      }
+
+      outputs[nodeId] = output;
+      const resultRecord: WorkflowNodeResult = {
+        attemptId: `${runId}:${nodeId}:1`,
+        nodeId,
+        nodeType: node.nodeType,
+        outcome: "ok",
+        output,
+        startedAt: new Date(t0).toISOString(),
+        finishedAt: new Date().toISOString(),
+        durationMs,
+      };
+      results[nodeId] = resultRecord;
+
+      // Verify outgoing switch routing against the real output.
+      let nextNode: string | null = null;
+      try {
+        nextNode = resolveNext(executable.edges, nodeId, output, resultRecord);
+      } catch (switchErr) {
+        steps.push({
+          nodeId,
+          outcome: "failed",
+          durationMs,
+          jsonRoundTrip: "ok",
+          error: `Unwelcomed switch route: ${errorMessage(switchErr)}`,
+        });
+        break;
+      }
+
+      // Surface non-empty `failures: [...]` from check actions as a real probe failure.
+      const reportedFailures = extractReportedFailures(output);
+      if (reportedFailures.length > 0) {
+        steps.push({
+          nodeId,
+          outcome: "failed",
+          durationMs,
+          jsonRoundTrip: "ok",
+          nextNode,
+          error: `Node "${nodeId}" reported ${reportedFailures.length} failure(s): ${reportedFailures[0]?.slice(0, 260)}`,
+        });
+        break;
+      }
+
+      steps.push({
+        nodeId,
+        outcome: "ok",
+        durationMs,
+        jsonRoundTrip: "ok",
+        nextNode,
+      });
+    } catch (error) {
+      const durationMs = Date.now() - t0;
+      const message = errorMessage(error);
+      results[nodeId] = {
+        attemptId: `${runId}:${nodeId}:1`,
+        nodeId,
+        nodeType: node.nodeType,
+        outcome: "failed",
+        error: message,
+        startedAt: new Date(t0).toISOString(),
+        finishedAt: new Date().toISOString(),
+        durationMs,
+      };
+      steps.push({
+        nodeId,
+        outcome: "failed",
+        durationMs,
+        jsonRoundTrip: "skipped",
+        error: message,
+      });
+      break;
+    }
+  }
+
+  return { inputValid: true, steps };
+}
+
+function extractReportedFailures(output: unknown): string[] {
+  if (!output || typeof output !== "object" || Array.isArray(output)) return [];
+  const failures = (output as Record<string, unknown>).failures;
+  if (!Array.isArray(failures)) return [];
+  return failures.map((item) => String(item));
+}
+
+function appendProbeFindings(probe: ProbeReport, findings: InspectionFinding[]): void {
+  if (!probe.inputValid) {
+    findings.push({
+      severity: "error",
+      code: "probe-input-invalid",
+      message: `Workflow input validation failed: ${probe.inputError ?? "invalid input"}`,
+    });
+    return;
+  }
+  for (const step of probe.steps) {
+    if (step.jsonRoundTrip === "failed") {
+      findings.push({
+        severity: "error",
+        code: "probe-json-roundtrip",
+        nodeId: step.nodeId,
+        message: step.error ?? `Node "${step.nodeId}" failed strict JSON round-trip.`,
+      });
+    } else if (step.outcome === "failed") {
+      const isSwitch = step.error?.startsWith("Unwelcomed switch route:");
+      const isCheckFailures = step.error?.includes("reported ");
+      findings.push({
+        severity: "error",
+        code: isSwitch
+          ? "probe-switch-unwelcomed"
+          : isCheckFailures
+            ? "probe-check-failures"
+            : "probe-node-failed",
+        nodeId: step.nodeId,
+        message: `Live probe failed at "${step.nodeId}": ${step.error ?? "unknown error"}`,
+      });
+    }
+  }
+}
+
+function buildRegistryScoreboard(
+  findings: InspectionFinding[],
+  probe?: ProbeReport,
+): RegistryCheckEntry[] {
+  const hasCode = (code: InspectionFindingCode) => findings.some((f) => f.code === code);
+  const probeRan = probe !== undefined;
+  const ranBrowser = probe?.steps.some((s) => /browser|playwright|visual|page/i.test(s.nodeId));
+  const browserStep = probe?.steps.find((s) => /browser|playwright|visual|page/i.test(s.nodeId));
+  const ranAction = probe?.steps.some((s) => s.nodeId !== "prepare");
+
+  return [
+    {
+      id: "F-028",
+      class: "DRY-RUN",
+      title: "Workflow input parser accepts launch input",
+      status: !probeRan ? "NOT CHECKED" : probe.inputValid ? "CHECKED (PASS)" : "CHECKED (FAIL)",
+      detail: !probeRan
+        ? "pass --run <nodes> --input <json> to check"
+        : probe.inputValid
+          ? "input parser accepted launch payload"
+          : (probe.inputError ?? "input rejected"),
+    },
+    {
+      id: "F-035",
+      class: "BASE-RUN",
+      title: "Gate/check passes on untouched base commit",
+      status: !ranAction
+        ? "NOT CHECKED"
+        : hasCode("probe-check-failures") || hasCode("probe-node-failed")
+          ? "CHECKED (FAIL)"
+          : "CHECKED (PASS)",
+      detail: !ranAction
+        ? 'pass --run prepare,check --input \'{"repo":"..."}\' on untouched base'
+        : hasCode("probe-check-failures") || hasCode("probe-node-failed")
+          ? "probe reported failure(s) on target checkout"
+          : "probed check nodes passed",
+    },
+    {
+      id: "F-037",
+      class: "BASE-RUN",
+      title: "Worktree actions run without self-collision (e.g. lint + build)",
+      status: !ranAction
+        ? "NOT CHECKED"
+        : hasCode("probe-check-failures") || hasCode("probe-node-failed")
+          ? "CHECKED (FAIL)"
+          : "CHECKED (PASS)",
+      detail: !ranAction
+        ? 'pass --run prepare,check --input \'{"repo":"..."}\''
+        : "executed real worktree action(s)",
+    },
+    {
+      id: "F-038/F-040",
+      class: "REAL-TARGET",
+      title: "Browser / verification script passes on real served page",
+      status: !ranBrowser
+        ? "NOT CHECKED"
+        : browserStep?.outcome === "ok"
+          ? "CHECKED (PASS)"
+          : "CHECKED (FAIL)",
+      detail: !ranBrowser
+        ? 'pass --run prepare,check,browser --input \'{"repo":"..."}\' against built target'
+        : browserStep?.outcome === "ok"
+          ? `node "${browserStep.nodeId}" passed`
+          : (browserStep?.error ?? "browser node failed"),
+    },
+    {
+      id: "F-041",
+      class: "STATIC",
+      title: "Node outputs survive strict JSON round-trip (no undefined fields)",
+      status:
+        hasCode("json-roundtrip-undefined") ||
+        hasCode("bare-return-undefined") ||
+        hasCode("probe-json-roundtrip")
+          ? "CHECKED (FAIL)"
+          : "CHECKED (PASS)",
+      detail:
+        hasCode("json-roundtrip-undefined") ||
+        hasCode("bare-return-undefined") ||
+        hasCode("probe-json-roundtrip")
+          ? "undefined field or bare return detected"
+          : probeRan
+            ? "static scan + live assertJsonSerializable passed"
+            : "static return-object scan passed (pass --run for live round-trip)",
+    },
+  ];
 }
 
 function nodeDisplayKind(node: WorkflowNodeDefinition): string {
@@ -265,6 +746,7 @@ function inspectGateNode(
   edge: WorkflowEdge | undefined,
   gates: GateInfo[],
   findings: InspectionFinding[],
+  judges: EnforcementJudge[],
 ): void {
   const hd = node.humanDecision;
   if (!hd) {
@@ -276,12 +758,13 @@ function inspectGateNode(
       choiceTargets: {},
       missingChoiceEdges: [],
     });
+    judges.push({ nodeId, kind: "gate", detail: "checkpoint" });
     if (node.timeoutMs === undefined || node.timeoutMs === null) {
       findings.push({
         severity: "info",
         code: "gate-no-timeout",
         nodeId,
-        message: `Checkpoint "${nodeId}" has no timeout and will wait indefinitely for input.`,
+        message: `Checkpoint "${nodeId}" has no timeout and waits indefinitely for input.`,
       });
     }
     return;
@@ -323,6 +806,11 @@ function inspectGateNode(
     choiceTargets,
     missingChoiceEdges,
   });
+  judges.push({
+    nodeId,
+    kind: "gate",
+    detail: `humanDecision [${choices.join(", ")}]`,
+  });
 
   if (missingChoiceEdges.length > 0) {
     findings.push({
@@ -363,10 +851,10 @@ function inspectActionNode(
 
   if (recovery === "manual") {
     findings.push({
-      severity: "warn",
+      severity: "info",
       code: "manual-effect-hardstop",
       nodeId,
-      message: `${actionKind === "shell" ? "Shell" : "Action"} "${nodeId}" uses manualEffect("${node.effect?.type ?? ""}") — an interrupted/uncertain exit requires manual recovery and blocks automatic retry.`,
+      message: `${actionKind === "shell" ? "Shell" : "Action"} "${nodeId}" uses manualEffect("${node.effect?.type ?? ""}") — an interrupted/uncertain exit requires manual recovery.`,
     });
   } else if (recovery === "none") {
     findings.push({
@@ -379,10 +867,10 @@ function inspectActionNode(
 
   if (!handlesFailure) {
     findings.push({
-      severity: "warn",
+      severity: "info",
       code: "unhandled-failure",
       nodeId,
-      message: `${actionKind === "shell" ? "Shell" : "Action"} "${nodeId}" has no $result.outcome "failed" edge — any error hard-stops the run.`,
+      message: `${actionKind === "shell" ? "Shell" : "Action"} "${nodeId}" has no $result.outcome "failed" edge — errors hard-stop the run.`,
     });
   } else if (!handlesTimeout) {
     findings.push({
@@ -401,6 +889,7 @@ function inspectAgentNode(
   handlesTimeout: boolean,
   agents: AgentInfo[],
   findings: InspectionFinding[],
+  judges: EnforcementJudge[],
 ): void {
   const hasValidate = "validate" in node && typeof node.validate === "function";
   const isAssistantMessage =
@@ -419,12 +908,14 @@ function inspectAgentNode(
     handlesTimeout,
   });
 
-  if (!hasValidate && !isAssistantMessage) {
+  if (hasValidate) {
+    judges.push({ nodeId, kind: "validate", detail: "agent.validate()" });
+  } else if (!isAssistantMessage) {
     findings.push({
-      severity: "warn",
+      severity: "info",
       code: "agent-no-validate",
       nodeId,
-      message: `Agent "${nodeId}" has no validate() callback — empty or malformed output can pass downstream.`,
+      message: `Agent "${nodeId}" has no validate() callback.`,
     });
   }
 
@@ -439,10 +930,10 @@ function inspectAgentNode(
 
   if (!handlesFailure) {
     findings.push({
-      severity: "warn",
+      severity: "info",
       code: "unhandled-failure",
       nodeId,
-      message: `Agent "${nodeId}" has no $result.outcome "failed" edge — an agent crash or validation failure hard-stops the run.`,
+      message: `Agent "${nodeId}" has no $result.outcome "failed" edge — errors hard-stop the run.`,
     });
   } else if (!handlesTimeout) {
     findings.push({
@@ -454,51 +945,58 @@ function inspectAgentNode(
   }
 }
 
-function collectWorkflowThrows(
+type NamedCallback = { name: string; fn: (...args: never[]) => unknown };
+
+function extractNodeCallbacks(node: WorkflowNodeDefinition): NamedCallback[] {
+  const raw: Array<[string, unknown]> = [];
+  if (node.nodeType === "compute") {
+    raw.push(["run", (node as ComputeNodeDefinition).run]);
+  } else if (node.nodeType === "action") {
+    if ("exec" in node) {
+      raw.push(["exec", node.exec], ["parse", node.parse]);
+    } else {
+      raw.push(["run", node.run]);
+    }
+  } else if (node.nodeType === "agent") {
+    raw.push(["prompt", node.prompt]);
+    if ("validate" in node) raw.push(["validate", node.validate]);
+  } else if (node.nodeType === "checkpoint") {
+    raw.push(["run", node.run]);
+    if (node.humanDecision) raw.push(["humanDecision.request", node.humanDecision.request]);
+  } else if (node.nodeType === "notify") {
+    raw.push(["message", node.message]);
+  }
+  return raw
+    .filter(
+      (entry): entry is [string, (...args: never[]) => unknown] => typeof entry[1] === "function",
+    )
+    .map(([name, fn]) => ({ name, fn }));
+}
+
+function collectWorkflowCallbacks(
   workflow: WorkflowDefinition,
   prefix = "",
-  target = new Map<string, ThrowSite[]>(),
-): Map<string, ThrowSite[]> {
+  target = new Map<string, NamedCallback[]>(),
+): Map<string, NamedCallback[]> {
   for (const [nodeId, node] of Object.entries(workflow.nodes)) {
     const fullId = prefix ? `${prefix}/${nodeId}` : nodeId;
-    const sites = scanNodeThrows(fullId, node);
-    if (sites.length > 0) target.set(fullId, sites);
+    const cbs = extractNodeCallbacks(node);
+    if (cbs.length > 0) target.set(fullId, cbs);
   }
   for (const [mountId, includeDef] of Object.entries(workflow.includes ?? {})) {
     if (typeof includeDef.workflow !== "string") {
       const nextPrefix = prefix ? `${prefix}/${mountId}` : mountId;
-      collectWorkflowThrows(includeDef.workflow, nextPrefix, target);
+      collectWorkflowCallbacks(includeDef.workflow, nextPrefix, target);
     }
   }
   return target;
 }
 
-function scanNodeThrows(nodeId: string, node: WorkflowNodeDefinition): ThrowSite[] {
-  const callbacks: Array<[string, unknown]> = [];
-  if (node.nodeType === "compute") {
-    callbacks.push(["run", (node as ComputeNodeDefinition).run]);
-  } else if (node.nodeType === "action") {
-    if ("exec" in node) {
-      callbacks.push(["exec", node.exec], ["parse", node.parse]);
-    } else {
-      callbacks.push(["run", node.run]);
-    }
-  } else if (node.nodeType === "agent") {
-    callbacks.push(["prompt", node.prompt]);
-    if ("validate" in node) callbacks.push(["validate", node.validate]);
-  } else if (node.nodeType === "checkpoint") {
-    callbacks.push(["run", node.run]);
-    if (node.humanDecision) callbacks.push(["humanDecision.request", node.humanDecision.request]);
-  } else if (node.nodeType === "notify") {
-    callbacks.push(["message", node.message]);
-  }
-
+function scanThrowsFromCallbacks(nodeId: string, callbacks: NamedCallback[]): ThrowSite[] {
   const sites: ThrowSite[] = [];
   const throwPattern = /\bthrow\s+[^;\n}]+/g;
-  for (const [name, fn] of callbacks) {
-    if (typeof fn !== "function") continue;
-    const source = fn.toString();
-    const matches = source.match(throwPattern);
+  for (const { name, fn } of callbacks) {
+    const matches = fn.toString().match(throwPattern);
     if (!matches) continue;
     for (const raw of matches) {
       const snippet = raw.replace(/\s+/g, " ").trim().slice(0, 90);
@@ -506,6 +1004,204 @@ function scanNodeThrows(nodeId: string, node: WorkflowNodeDefinition): ThrowSite
     }
   }
   return sites;
+}
+
+function checkBareUndefinedReturns(
+  nodeId: string,
+  callbacks: NamedCallback[],
+  findings: InspectionFinding[],
+): void {
+  const outputCallbacks = callbacks.filter((c) => ["run", "parse", "validate"].includes(c.name));
+  // Matches bare `return;` or `return undefined;` while ignoring nested helper callbacks
+  // by only checking functions that do not define inner `function` declarations.
+  const bareReturnPattern = /\breturn\s*(?:;|undefined\s*[;}\n])/;
+  for (const { name, fn } of outputCallbacks) {
+    const source = stripComments(fn.toString());
+    if (bareReturnPattern.test(source)) {
+      findings.push({
+        severity: "error",
+        code: "bare-return-undefined",
+        nodeId,
+        message: `Node "${nodeId}.${name}" contains a bare \`return;\` or \`return undefined;\` — returning undefined fails strict JSON round-trip and aborts the run.`,
+      });
+    }
+  }
+}
+
+function checkUnwelcomedSwitchRoutes(
+  nodeId: string,
+  edge: Extract<WorkflowEdge, { switch: unknown }>,
+  callbacks: NamedCallback[],
+  findings: InspectionFinding[],
+): void {
+  const on = edge.switch.on;
+  if (on.startsWith("$result.")) return;
+  const normalized = on.startsWith("$output.") ? `$.${on.slice("$output.".length)}` : on;
+  const fieldPath = normalized.startsWith("$.") ? normalized.slice(2) : null;
+  if (!fieldPath || fieldPath.includes(".")) return;
+
+  const validCases = new Set(Object.keys(edge.switch.cases));
+  const outputCallbacks = callbacks.filter((c) => ["run", "parse", "validate"].includes(c.name));
+  // Match `<field>: "literal"` or `<field>: 'literal'` inside callback source.
+  const propPattern = new RegExp(
+    `\\b${escapeRegExp(fieldPath)}\\s*:\\s*(?:"([^"\\n]+)"|'([^'\\n]+)')`,
+    "g",
+  );
+
+  const unwelcomed = new Set<string>();
+  for (const { fn } of outputCallbacks) {
+    const source = stripComments(fn.toString());
+    for (const match of source.matchAll(propPattern)) {
+      const value = match[1] ?? match[2];
+      if (value !== undefined && !validCases.has(value)) {
+        unwelcomed.add(value);
+      }
+    }
+  }
+
+  for (const badValue of unwelcomed) {
+    findings.push({
+      severity: "error",
+      code: "unwelcomed-switch-route",
+      nodeId,
+      message: `Node "${nodeId}" can return ${fieldPath}=${JSON.stringify(badValue)}, which has no matching case in switch [${[...validCases].join(", ")}] — nothing welcomes this route and the run will abort.`,
+    });
+  }
+}
+
+function checkUndefinedObjectReturns(
+  nodeId: string,
+  callbacks: NamedCallback[],
+  optionalUpstream: Set<string>,
+  findings: InspectionFinding[],
+): void {
+  const outputCallbacks = callbacks.filter((c) => ["run", "parse", "validate"].includes(c.name));
+  const reported = new Set<string>();
+
+  for (const { name, fn } of outputCallbacks) {
+    const source = stripComments(fn.toString());
+    // If the callback explicitly strips undefined via JSON.parse(JSON.stringify(...)), skip.
+    if (/JSON\.parse\s*\(\s*JSON\.stringify\s*\(/.test(source)) continue;
+
+    // 1. Property explicitly assigned `undefined` (e.g. `url: cond ? x : undefined` or `foo: undefined`)
+    const explicitUndefPattern =
+      /(\b[A-Za-z_$][\w$]*)\s*:\s*[^,}\n;]*?(?:\?\s*[^:}\n;]+:\s*undefined\b|\bundefined\b)/g;
+    for (const match of source.matchAll(explicitUndefPattern)) {
+      const prop = match[1];
+      const expr = match[0];
+      if (!prop || /\?\?/.test(expr)) continue;
+      // Ignore `typeof x === "undefined"` or `x !== undefined` comparisons that are not the value itself.
+      if (/[!=]==?\s*undefined\b/.test(expr) && !/:\s*undefined\b/.test(expr)) continue;
+      const key = `explicit:${prop}`;
+      if (reported.has(key)) continue;
+      reported.add(key);
+      findings.push({
+        severity: "error",
+        code: "json-roundtrip-undefined",
+        nodeId,
+        message: `Node "${nodeId}.${name}" can produce \`${prop}: undefined\` — PIW rejects undefined object properties in strict JSON round-trip.`,
+      });
+    }
+
+    // 2. Property value using optional chaining `?.` without `??`, `||`, or boolean comparison
+    const optChainPattern = /(\b[A-Za-z_$][\w$]*)\s*:\s*([^,}\n;]*\?\.[^,}\n;]*)/g;
+    for (const match of source.matchAll(optChainPattern)) {
+      const prop = match[1];
+      const expr = match[2];
+      if (!prop || !expr) continue;
+      if (/\?\?|\|\||\?[^.]|[!=]==?|[<>]=?|^\s*!|\bBoolean\s*\(/.test(expr)) continue;
+      const key = `optchain:${prop}`;
+      if (reported.has(key)) continue;
+      reported.add(key);
+      findings.push({
+        severity: "error",
+        code: "json-roundtrip-undefined",
+        nodeId,
+        message: `Node "${nodeId}.${name}" sets \`${prop}: ${expr.trim()}\` via optional chaining without a fallback — evaluates to \`undefined\` and crashes strict JSON round-trip when absent.`,
+      });
+    }
+
+    // 3. Property value directly forwarding a path-optional `outputs.<upstream>` without fallback
+    if (optionalUpstream.size > 0) {
+      const outputRefPattern = /(\b[A-Za-z_$][\w$]*)\s*:\s*outputs\.([A-Za-z_$][\w$]*)([^,}\n;]*)/g;
+      for (const match of source.matchAll(outputRefPattern)) {
+        const prop = match[1];
+        const upstream = match[2];
+        const tail = match[3] ?? "";
+        if (!prop || !upstream || !optionalUpstream.has(upstream)) continue;
+        if (/\?\?|\|\|/.test(tail)) continue;
+        const key = `optup:${prop}:${upstream}`;
+        if (reported.has(key)) continue;
+        reported.add(key);
+        findings.push({
+          severity: "error",
+          code: "json-roundtrip-undefined",
+          nodeId,
+          message: `Node "${nodeId}.${name}" returns \`${prop}: outputs.${upstream}\`, but "${upstream}" is skipped or failed on at least one reachable path — \`outputs.${upstream}\` will be \`undefined\` and crash strict JSON round-trip.`,
+        });
+      }
+    }
+  }
+}
+
+/**
+ * For each node N that appears on at least one completion path, compute upstream
+ * nodes U that succeeded on SOME path to N (or are in the graph before N) but
+ * did NOT succeed on EVERY path reaching N.
+ */
+function computeOptionalUpstream(completionPaths: WorkflowPath[]): Map<string, Set<string>> {
+  const presentOnSome = new Map<string, Set<string>>();
+  const presentOnAll = new Map<string, Set<string>>();
+
+  for (const path of completionPaths) {
+    const succeededSoFar = new Set<string>();
+    for (let i = 0; i < path.steps.length; i += 1) {
+      const step = path.steps[i];
+      if (!step) continue;
+      const nodeId = step.nodeId;
+
+      // Record which upstream nodes succeeded before entering nodeId on this path.
+      const someSet = presentOnSome.get(nodeId) ?? new Set<string>();
+      for (const up of succeededSoFar) someSet.add(up);
+      presentOnSome.set(nodeId, someSet);
+
+      const allSet = presentOnAll.get(nodeId);
+      if (!allSet) {
+        presentOnAll.set(nodeId, new Set(succeededSoFar));
+      } else {
+        for (const existing of allSet) {
+          if (!succeededSoFar.has(existing)) allSet.delete(existing);
+        }
+      }
+
+      // A node only populates `outputs[nodeId]` if the next step did NOT leave via failed/timed_out.
+      const nextStep = path.steps[i + 1];
+      const failedNext =
+        nextStep?.via === "$result.outcome=failed" || nextStep?.via === "$result.outcome=timed_out";
+      if (!failedNext) {
+        succeededSoFar.add(nodeId);
+      }
+    }
+  }
+
+  const optionalByNode = new Map<string, Set<string>>();
+  for (const [nodeId, someSet] of presentOnSome.entries()) {
+    const allSet = presentOnAll.get(nodeId) ?? new Set<string>();
+    const optional = new Set<string>();
+    for (const up of someSet) {
+      if (!allSet.has(up)) optional.add(up);
+    }
+    if (optional.size > 0) optionalByNode.set(nodeId, optional);
+  }
+  return optionalByNode;
+}
+
+function stripComments(source: string): string {
+  return source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/[^\n]*/g, "$1");
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 function analyzePaths(
@@ -574,8 +1270,6 @@ function analyzePaths(
   const hardstopPaths: WorkflowPath[] = [];
   let truncated = false;
 
-  // Enumerate all simple paths (each directed edge used at most once per path,
-  // allowing cycles to be traversed once without infinite recursion).
   const dfs = (
     current: string,
     steps: Array<{ nodeId: string; via?: string }>,
@@ -591,7 +1285,6 @@ function analyzePaths(
     const edges = outgoing.get(current) ?? [];
     const normalEdges = edges.filter((t) => t.to !== HARDSTOP_STATE);
 
-    // If this is a terminal node (no normal outgoing edge), record completion path.
     if (normalEdges.length === 0) {
       completionPaths.push({
         outcome: "complete",

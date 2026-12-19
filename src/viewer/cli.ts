@@ -19,8 +19,9 @@ const CLI_CLIENT_ID = "pi-workflows-cli";
 const USAGE = `pi-workflows — workflow runs and managed resources
 
 Usage:
-  pi-workflows check <workflow file or name> [--cwd <dir>] [--json] [--paths] [--mermaid]
-                      [--strict] [--max-gates <n>] [--no-manual-effects]
+  pi-workflows check [workflow file or name] [--all] [--cwd <dir>] [--json] [--paths] [--mermaid]
+                      [--strict] [--max-gates <n>] [--max-loops <n>] [--no-manual-effects]
+                      [--run <n1,n2,...>] [--input <json>]
   pi-workflows start <workflow file or name> [--input <json> | --input-file <path>] [--cwd <dir>]
                       [--session <id>] [--json]
   pi-workflows view [runId] [--once]

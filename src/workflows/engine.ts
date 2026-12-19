@@ -1798,7 +1798,7 @@ function definitionDigest(workflow: WorkflowDefinition): string {
     .digest("hex")}`;
 }
 
-function assertJsonSerializable(value: unknown, what: string): void {
+export function assertJsonSerializable(value: unknown, what: string): void {
   let encoded: string | undefined;
   try {
     encoded = JSON.stringify(value);

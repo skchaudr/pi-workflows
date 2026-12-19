@@ -73,7 +73,7 @@ export {
   type CompileWorkflowOptions,
   type WorkflowCompositionMetadata,
 } from "./composition.js";
-export { WorkflowEngine, appendStepContract } from "./engine.js";
+export { WorkflowEngine, appendStepContract, assertJsonSerializable } from "./engine.js";
 export { CancelledError, TimeoutError } from "./errors.js";
 export {
   extractJsonValue,
@@ -304,14 +304,23 @@ export type {
 export {
   inspectWorkflow,
   renderInspectionMermaid,
+  runWorkflowProbe,
   type AgentInfo,
   type CycleInfo,
   type EffectInfo,
+  type EnforcementInventory,
+  type EnforcementJudge,
+  type EnforcementLoop,
   type GateInfo,
   type InspectionFinding,
   type InspectionFindingCode,
   type InspectionSeverity,
+  type InspectionVerdict,
   type PathAnalysis,
+  type ProbeReport,
+  type ProbeStepReport,
+  type RegistryCheckEntry,
+  type RegistryCheckStatus,
   type StateTransition,
   type ThrowSite,
   type WorkflowInspection,

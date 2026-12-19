@@ -5,6 +5,7 @@ import { errorMessage } from "../workflows/errors.js";
 import {
   inspectWorkflow,
   renderInspectionMermaid,
+  runWorkflowProbe,
   type InspectionFinding,
   type WorkflowInspection,
 } from "../workflows/inspect.js";
@@ -13,7 +14,8 @@ import type { StartCommandIo } from "./start-command.js";
 
 const CHECK_USAGE = `Usage:
   pi-workflows check [workflow file or name] [--all] [--cwd <dir>] [--json] [--paths] [--mermaid]
-                     [--strict] [--max-gates <n>] [--no-manual-effects] [--max-paths <n>]`;
+                     [--strict] [--max-gates <n>] [--max-loops <n>] [--no-manual-effects]
+                     [--run <n1,n2,...>] [--input <json>] [--max-paths <n>]`;
 
 export type ParsedCheckArgs = {
   workflowRef?: string;
@@ -24,7 +26,10 @@ export type ParsedCheckArgs = {
   mermaid: boolean;
   strict: boolean;
   maxGates?: number;
+  maxLoops?: number;
   noManualEffects: boolean;
+  runNodes?: string[];
+  input?: unknown;
   maxPaths?: number;
 };
 
@@ -44,7 +49,11 @@ export function parseCheckArgs(argv: string[]): ParsedCheckArgs {
   let mermaid = false;
   let strict = false;
   let maxGates: number | undefined;
+  let maxLoops: number | undefined;
   let noManualEffects = false;
+  let runNodes: string[] | undefined;
+  let input: unknown;
+  let hasInput = false;
   let maxPaths: number | undefined;
 
   for (let i = 0; i < argv.length; i += 1) {
@@ -72,12 +81,39 @@ export function parseCheckArgs(argv: string[]): ParsedCheckArgs {
         throw new Error(`--max-gates requires a non-negative integer\n${CHECK_USAGE}`);
       }
       maxGates = Number(val);
+    } else if (arg === "--max-loops") {
+      const val = argv[++i];
+      if (val === undefined || !/^\d+$/.test(val)) {
+        throw new Error(`--max-loops requires a non-negative integer\n${CHECK_USAGE}`);
+      }
+      maxLoops = Number(val);
     } else if (arg === "--max-paths") {
       const val = argv[++i];
       if (val === undefined || !/^\d+$/.test(val) || Number(val) < 1) {
         throw new Error(`--max-paths requires a positive integer\n${CHECK_USAGE}`);
       }
       maxPaths = Number(val);
+    } else if (arg === "--run") {
+      const val = argv[++i];
+      if (!val || val.startsWith("-")) {
+        throw new Error(`--run requires a comma-separated list of node ids\n${CHECK_USAGE}`);
+      }
+      runNodes = val
+        .split(",")
+        .map((s) => s.trim())
+        .filter((s) => s.length > 0);
+      if (runNodes.length === 0) {
+        throw new Error(`--run requires at least one node id\n${CHECK_USAGE}`);
+      }
+    } else if (arg === "--input") {
+      const val = argv[++i];
+      if (val === undefined) throw new Error(`Missing JSON value for --input\n${CHECK_USAGE}`);
+      try {
+        input = JSON.parse(val);
+        hasInput = true;
+      } catch (err) {
+        throw new Error(`Invalid JSON for --input: ${errorMessage(err)}\n${CHECK_USAGE}`);
+      }
     } else if (arg === "--help" || arg === "-h") {
       throw new Error(CHECK_USAGE);
     } else if (arg.startsWith("-")) {
@@ -99,7 +135,10 @@ export function parseCheckArgs(argv: string[]): ParsedCheckArgs {
     mermaid,
     strict,
     ...(maxGates === undefined ? {} : { maxGates }),
+    ...(maxLoops === undefined ? {} : { maxLoops }),
     noManualEffects,
+    ...(runNodes === undefined ? {} : { runNodes }),
+    ...(hasInput ? { input } : {}),
     ...(maxPaths === undefined ? {} : { maxPaths }),
   };
 }
@@ -119,26 +158,35 @@ async function checkSingleRef(
   resolve: typeof resolveWorkflowRef,
 ): Promise<WorkflowInspection> {
   const resolved = await resolve(ref, { cwd: parsed.cwd }, builtinWorkflowCatalog);
+  const probe =
+    parsed.runNodes !== undefined
+      ? await runWorkflowProbe(resolved.definition, {
+          nodeIds: parsed.runNodes,
+          ...(parsed.input === undefined ? {} : { input: parsed.input }),
+        })
+      : undefined;
+
   return inspectWorkflow(resolved.definition, {
     ...(parsed.maxGates === undefined ? {} : { maxGates: parsed.maxGates }),
+    ...(parsed.maxLoops === undefined ? {} : { maxLoops: parsed.maxLoops }),
     noManualEffects: parsed.noManualEffects,
     ...(parsed.maxPaths === undefined ? {} : { maxPaths: parsed.maxPaths }),
+    ...(probe === undefined ? {} : { probe }),
   });
 }
 
 function exitCodeForInspections(inspections: WorkflowInspection[], strict: boolean): number {
   for (const inspection of inspections) {
-    const hasError = inspection.findings.some((f) => f.severity === "error");
-    const hasWarn = inspection.findings.some((f) => f.severity === "warn");
-    if (hasError || (strict && hasWarn)) return 1;
+    if (inspection.verdict === "UNFIT TO RUN") return 1;
+    if (strict && inspection.findings.some((f) => f.severity === "warn")) return 1;
   }
   return 0;
 }
 
 /**
  * `pi-workflows check [workflow file or name]` — offline static + state-machine
- * path validator. With no argument, lists/picks discovered workflows.
- * Returns 0 on pass, 1 on load/policy/strict failure, 2 on bad usage.
+ * path validator with optional on-demand live probe (`--run`).
+ * Returns 0 on pass, 1 on load/blocker/policy/strict failure, 2 on bad usage.
  */
 export async function runCheckCommand(
   argv: string[],
@@ -240,15 +288,62 @@ export function formatInspectionReport(
     .map(([k, v]) => `${v} ${k}`)
     .join(", ");
 
+  lines.push(`Verdict:  ${inspection.verdict}`);
   lines.push(`Workflow: ${inspection.name}${inspection.title ? ` — ${inspection.title}` : ""}`);
   lines.push(
     `Graph:    ${inspection.nodeCount} nodes (${typeSummary}), ${inspection.edgeCount} edges, start=${inspection.startAt}${inspection.maxSteps === undefined ? "" : `, maxSteps=${inspection.maxSteps}`}`,
   );
   lines.push(
-    `Paths:    ${inspection.paths.completionPaths.length} completion, ${inspection.paths.hardstopPaths.length} hardstop${inspection.paths.truncated ? " (truncated)" : ""}, ${inspection.paths.cycles.length} cycle(s), terminals=[${inspection.paths.terminalNodes.join(", ")}]`,
+    `Paths:    ${inspection.paths.completionPaths.length} completion, ${inspection.paths.hardstopPaths.length} hardstop${inspection.paths.truncated ? " (truncated)" : ""}, ${inspection.paths.cycles.length} loop(s), terminals=[${inspection.paths.terminalNodes.join(", ")}]`,
   );
   if (inspection.paths.chokepoints.length > 0) {
     lines.push(`Chokepoints (every completion path): ${inspection.paths.chokepoints.join(" -> ")}`);
+  }
+
+  // Enforcement & Retries Inventory
+  lines.push("");
+  lines.push("Enforcement & Retries:");
+  if (inspection.enforcement.retryLoops.length === 0) {
+    lines.push("  Loops:    (none)");
+  } else {
+    for (const loop of inspection.enforcement.retryLoops) {
+      lines.push(`  Loop:     ${loop.nodes.join(" -> ")}${loop.hasExit ? "" : " [NO EXIT]"}`);
+    }
+  }
+  if (inspection.enforcement.judges.length === 0) {
+    lines.push("  Judges:   (none)");
+  } else {
+    for (const j of inspection.enforcement.judges) {
+      lines.push(`  Judge:    ${j.nodeId} (${j.kind}: ${j.detail})`);
+    }
+  }
+  lines.push(
+    `  Manual:   ${inspection.enforcement.manualHardstops.length > 0 ? inspection.enforcement.manualHardstops.join(", ") : "(none)"}`,
+  );
+
+  // Known-failure scoreboard (CHECKED vs NOT CHECKED)
+  lines.push("");
+  lines.push("Known-Failure Checks:");
+  for (const entry of inspection.registry) {
+    lines.push(
+      `  [${entry.status.padEnd(14)}] ${entry.id.padEnd(11)} (${entry.class.padEnd(11)}) ${entry.title} — ${entry.detail}`,
+    );
+  }
+
+  // Live probe trace (when --run was passed)
+  if (inspection.probe) {
+    lines.push("");
+    lines.push(`Live Probe (input=${inspection.probe.inputValid ? "ok" : "FAILED"}):`);
+    if (!inspection.probe.inputValid) {
+      lines.push(`  input error: ${inspection.probe.inputError ?? "invalid"}`);
+    }
+    for (const step of inspection.probe.steps) {
+      const next = step.nextNode === undefined ? "" : ` -> ${step.nextNode ?? "(end)"}`;
+      const err = step.error ? ` | ${step.error}` : "";
+      lines.push(
+        `  - ${step.nodeId}: ${step.outcome} (${step.durationMs}ms, json=${step.jsonRoundTrip}${next})${err}`,
+      );
+    }
   }
 
   // Gates
@@ -281,9 +376,9 @@ export function formatInspectionReport(
         eff.recovery === "none" ? "no effect" : `${eff.recovery}Effect("${eff.effectType ?? ""}")`;
       const safety = eff.handlesFailure
         ? eff.handlesTimeout
-          ? "safety=failed+timed_out"
-          : "safety=failed only"
-        : "safety=NONE (hardstop on error)";
+          ? "failed+timed_out routed"
+          : "failed routed"
+        : "hardstop on error";
       lines.push(`  - ${eff.nodeId} (${eff.actionKind}, ${effectDesc}, ${safety})`);
     }
   }
@@ -298,8 +393,8 @@ export function formatInspectionReport(
       const model = ag.model ? `/${ag.model}` : "";
       const tools =
         ag.allowedTools === undefined ? "tools=default" : `tools=[${ag.allowedTools.join(",")}]`;
-      const validate = ag.hasValidate ? "validate=yes" : "validate=NONE";
-      const safety = ag.handlesFailure ? "failure-edge=yes" : "failure-edge=NONE";
+      const validate = ag.hasValidate ? "validate=yes" : "validate=none";
+      const safety = ag.handlesFailure ? "failed routed" : "hardstop on error";
       const remote = ag.remoteHost ? ` remote=${ag.remoteHost}` : "";
       lines.push(
         `  - ${ag.nodeId}: ${ag.agent}${model}${remote} (${tools}, ${validate}, ${safety})`,
@@ -324,7 +419,7 @@ export function formatInspectionReport(
   const infos = inspection.findings.filter((f) => f.severity === "info");
   lines.push("");
   lines.push(
-    `Findings: ${errors.length} error(s), ${warns.length} warning(s), ${infos.length} info`,
+    `Findings: ${errors.length} blocker(s), ${warns.length} warning(s), ${infos.length} info`,
   );
   for (const finding of [...errors, ...warns, ...infos]) {
     lines.push(formatFinding(finding));
@@ -348,7 +443,7 @@ export function formatInspectionReport(
 }
 
 function formatFinding(f: InspectionFinding): string {
-  const tag = f.severity === "error" ? "ERROR" : f.severity === "warn" ? "WARN " : "INFO ";
+  const tag = f.severity === "error" ? "BLOCK" : f.severity === "warn" ? "WARN " : "INFO ";
   return `  [${tag}] (${f.code}) ${f.message}`;
 }
 

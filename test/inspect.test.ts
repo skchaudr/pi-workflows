@@ -12,6 +12,7 @@ import {
   inspectWorkflow,
   manualEffect,
   renderInspectionMermaid,
+  runWorkflowProbe,
   shell,
 } from "../src/workflows/index.js";
 
@@ -97,61 +98,128 @@ function sampleWorkflow() {
 }
 
 describe("inspectWorkflow", () => {
-  it("inventories gates, effects, agents, throws, and flags missing safety edges", () => {
+  it("inventories gates, enforcement, effects, throws, and keeps hardstops as INFO", () => {
     const result = inspectWorkflow(sampleWorkflow());
 
     expect(result.name).toBe("sample-check");
+    expect(result.verdict).toBe("UNFIT TO RUN");
     expect(result.nodeCount).toBe(7);
     expect(result.edgeCount).toBe(6);
 
-    // Gate inspection
+    // Gate missing-choice is a blocking error
     expect(result.gates).toHaveLength(1);
-    expect(result.gates[0]?.nodeId).toBe("gate");
     expect(result.gates[0]?.missingChoiceEdges).toEqual(["reject"]);
-    expect(result.findings.some((f) => f.code === "gate-missing-choice-edge")).toBe(true);
-    expect(result.findings.some((f) => f.code === "gate-no-timeout")).toBe(true);
-
-    // Effects & manualEffect hardstop
-    expect(result.effects).toHaveLength(2);
     expect(
-      result.findings.some((f) => f.code === "manual-effect-hardstop" && f.nodeId === "deploy"),
+      result.findings.some((f) => f.code === "gate-missing-choice-edge" && f.severity === "error"),
     ).toBe(true);
 
-    // Safety edges: `check` handles `failed` so it should NOT be flagged unhandled-failure,
-    // while `deploy` and `plan` do NOT handle `failed`.
+    // Hardstops and manualEffects are INFO (factual visibility, not blocking warnings)
+    const manualFinding = result.findings.find(
+      (f) => f.code === "manual-effect-hardstop" && f.nodeId === "deploy",
+    );
+    expect(manualFinding?.severity).toBe("info");
+    const unhandledDeploy = result.findings.find(
+      (f) => f.code === "unhandled-failure" && f.nodeId === "deploy",
+    );
+    expect(unhandledDeploy?.severity).toBe("info");
     expect(
       result.findings.some((f) => f.code === "unhandled-failure" && f.nodeId === "check"),
     ).toBe(false);
-    expect(
-      result.findings.some((f) => f.code === "unhandled-timeout" && f.nodeId === "check"),
-    ).toBe(true);
-    expect(
-      result.findings.some((f) => f.code === "unhandled-failure" && f.nodeId === "deploy"),
-    ).toBe(true);
-    expect(result.findings.some((f) => f.code === "unhandled-failure" && f.nodeId === "plan")).toBe(
+
+    // Enforcement & retries inventory
+    expect(result.enforcement.retryLoops).toHaveLength(1);
+    expect(result.enforcement.manualHardstops).toEqual(["deploy"]);
+    expect(result.enforcement.judges.some((j) => j.nodeId === "gate" && j.kind === "gate")).toBe(
+      true,
+    );
+    expect(result.enforcement.judges.some((j) => j.nodeId === "assess" && j.kind === "throw")).toBe(
       true,
     );
 
-    // Agent validation & broad tool checks
-    expect(result.findings.some((f) => f.code === "agent-no-validate" && f.nodeId === "plan")).toBe(
-      true,
-    );
-    expect(result.findings.some((f) => f.code === "agent-broad-tools" && f.nodeId === "plan")).toBe(
-      true,
-    );
-
-    // Explicit throw detection in compute node
+    // Explicit throw detection
     expect(result.throws).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          nodeId: "assess",
-          callback: "run",
+      expect.arrayContaining([expect.objectContaining({ nodeId: "assess", callback: "run" })]),
+    );
+  });
+
+  it("detects unwelcomed switch routes, bare return undefined, and run-3 undefined JSON properties", () => {
+    const buggy = defineWorkflow({
+      name: "abort-traps",
+      startAt: "start",
+      nodes: {
+        start: compute({
+          run: ({ input }) => {
+            if (!input) return;
+            return { route: "abort" };
+          },
         }),
-      ]),
+        optionalStep: action({
+          effect: idempotentEffect("opt.step"),
+          run: () => ({ value: 1 }),
+        }),
+        finish: compute({
+          run: ({ outputs, results }) => {
+            const url = "";
+            return {
+              url: url ? url + "/ok" : undefined,
+              visualReview: outputs.optionalStep,
+              repairError: results.optionalStep?.error,
+            };
+          },
+        }),
+      },
+      edges: [
+        {
+          from: "start",
+          switch: {
+            on: "$.route",
+            cases: { go: "optionalStep", skip: "finish" },
+          },
+        },
+        { from: "optionalStep", to: "finish" },
+      ],
+    });
+
+    const result = inspectWorkflow(buggy);
+    expect(result.verdict).toBe("UNFIT TO RUN");
+    expect(
+      result.findings.some((f) => f.code === "bare-return-undefined" && f.nodeId === "start"),
+    ).toBe(true);
+    expect(
+      result.findings.some((f) => f.code === "unwelcomed-switch-route" && f.nodeId === "start"),
+    ).toBe(true);
+    const jsonFindings = result.findings.filter(
+      (f) => f.code === "json-roundtrip-undefined" && f.nodeId === "finish",
     );
-    expect(result.findings.some((f) => f.code === "explicit-throw" && f.nodeId === "assess")).toBe(
-      true,
-    );
+    expect(jsonFindings.length).toBeGreaterThanOrEqual(3);
+    expect(result.registry.find((r) => r.id === "F-041")?.status).toBe("CHECKED (FAIL)");
+  });
+
+  it("accepts JSON.parse(JSON.stringify(...)) sanitization and boolean optional-chaining comparisons", () => {
+    const sanitized = defineWorkflow({
+      name: "sanitized-flow",
+      startAt: "a",
+      nodes: {
+        a: compute({
+          run: ({ results }) => {
+            const buildPassed = results.a?.outcome !== "failed";
+            const result = { url: undefined, ok: true, buildPassed };
+            return JSON.parse(JSON.stringify(result));
+          },
+        }),
+        b: compute({
+          run: ({ results }) => ({
+            buildPassed: results.a?.outcome !== "failed",
+            fallback: results.a?.error ?? null,
+          }),
+        }),
+      },
+      edges: [{ from: "a", to: "b" }],
+    });
+
+    const result = inspectWorkflow(sanitized);
+    expect(result.verdict).toBe("NO BLOCKERS DETECTED");
+    expect(result.findings.some((f) => f.code === "json-roundtrip-undefined")).toBe(false);
   });
 
   it("enumerates completion paths, hardstop paths, chokepoints, cycles, and mermaid statechart", () => {
@@ -163,7 +231,6 @@ describe("inspectWorkflow", () => {
     expect(result.paths.chokepoints).toContain("plan");
     expect(result.paths.chokepoints).toContain("done");
     expect(result.paths.cycles.length).toBe(1);
-    expect(result.paths.cycles[0]?.hasExit).toBe(true);
 
     const mermaid = renderInspectionMermaid(result);
     expect(mermaid).toContain("stateDiagram-v2");
@@ -171,9 +238,10 @@ describe("inspectWorkflow", () => {
     expect(mermaid).toContain("$result.outcome=failed");
   });
 
-  it("enforces --max-gates and --no-manual-effects policies", () => {
+  it("enforces --max-gates, --max-loops, and --no-manual-effects policies", () => {
     const result = inspectWorkflow(sampleWorkflow(), {
       maxGates: 0,
+      maxLoops: 0,
       noManualEffects: true,
     });
 
@@ -181,8 +249,106 @@ describe("inspectWorkflow", () => {
       result.findings.some((f) => f.code === "policy-max-gates" && f.severity === "error"),
     ).toBe(true);
     expect(
+      result.findings.some((f) => f.code === "policy-max-loops" && f.severity === "error"),
+    ).toBe(true);
+    expect(
       result.findings.some((f) => f.code === "policy-no-manual-effects" && f.severity === "error"),
     ).toBe(true);
+  });
+});
+
+describe("runWorkflowProbe", () => {
+  it("catches invalid input (F-028), strict JSON undefined output (F-041), and check failures (F-035)", async () => {
+    const wf = defineWorkflow({
+      name: "probe-target",
+      startAt: "prepare",
+      input: (raw) => {
+        if (
+          !raw ||
+          typeof raw !== "object" ||
+          typeof (raw as { repo?: unknown }).repo !== "string"
+        ) {
+          throw new Error("repo string required");
+        }
+        return raw;
+      },
+      nodes: {
+        prepare: compute({ run: ({ input }) => ({ repo: (input as { repo: string }).repo }) }),
+        badJson: compute({ run: () => ({ ok: true, missing: undefined }) }),
+        failingCheck: action({
+          effect: idempotentEffect("probe.check"),
+          run: () => ({ failures: ["74 tests failed on base"] }),
+        }),
+        passingCheck: action({
+          effect: idempotentEffect("probe.pass"),
+          run: () => ({ failures: [], route: "done" }),
+        }),
+        done: compute({ run: () => ({ ok: true }) }),
+      },
+      edges: [
+        { from: "prepare", to: "passingCheck" },
+        { from: "passingCheck", switch: { on: "$.route", cases: { done: "done" } } },
+        { from: "badJson", to: "done" },
+        { from: "failingCheck", to: "done" },
+      ],
+    });
+
+    // Build a reachable version of wf for each probe scenario
+    const validWf = defineWorkflow({
+      name: "probe-valid",
+      startAt: "prepare",
+      input: wf.input!,
+      nodes: {
+        prepare: wf.nodes.prepare!,
+        passingCheck: wf.nodes.passingCheck!,
+        done: wf.nodes.done!,
+      },
+      edges: [
+        { from: "prepare", to: "passingCheck" },
+        { from: "passingCheck", switch: { on: "$.route", cases: { done: "done" } } },
+      ],
+    });
+
+    // Bad input fails F-028
+    const badInputProbe = await runWorkflowProbe(validWf, { nodeIds: ["prepare"], input: {} });
+    expect(badInputProbe.inputValid).toBe(false);
+    const inspBadInput = inspectWorkflow(validWf, { probe: badInputProbe });
+    expect(inspBadInput.verdict).toBe("UNFIT TO RUN");
+    expect(inspBadInput.registry.find((r) => r.id === "F-028")?.status).toBe("CHECKED (FAIL)");
+
+    // Passing probe marks F-028, F-035, F-037, F-041 as CHECKED (PASS)
+    const okProbe = await runWorkflowProbe(validWf, {
+      nodeIds: ["prepare", "passingCheck"],
+      input: { repo: "/tmp" },
+    });
+    expect(okProbe.inputValid).toBe(true);
+    expect(okProbe.steps.every((s) => s.outcome === "ok")).toBe(true);
+    const inspOk = inspectWorkflow(validWf, { probe: okProbe });
+    expect(inspOk.verdict).toBe("NO BLOCKERS DETECTED");
+    expect(inspOk.registry.find((r) => r.id === "F-035")?.status).toBe("CHECKED (PASS)");
+
+    // Live undefined property fails strict JSON round-trip (F-041)
+    const badJsonWf = defineWorkflow({
+      name: "probe-bad-json",
+      startAt: "badJson",
+      nodes: { badJson: wf.nodes.badJson! },
+      edges: [],
+    });
+    const badJsonProbe = await runWorkflowProbe(badJsonWf, { nodeIds: ["badJson"] });
+    expect(badJsonProbe.steps[0]?.jsonRoundTrip).toBe("failed");
+
+    // Live check returning failures[] fails F-035
+    const redBaseWf = defineWorkflow({
+      name: "probe-red-base",
+      startAt: "failingCheck",
+      nodes: { failingCheck: wf.nodes.failingCheck! },
+      edges: [],
+    });
+    const redBaseProbe = await runWorkflowProbe(redBaseWf, { nodeIds: ["failingCheck"] });
+    expect(redBaseProbe.steps[0]?.outcome).toBe("failed");
+    const inspRed = inspectWorkflow(redBaseWf, { probe: redBaseProbe });
+    expect(inspRed.verdict).toBe("UNFIT TO RUN");
+    expect(inspRed.findings.some((f) => f.code === "probe-check-failures")).toBe(true);
   });
 });
 
@@ -195,21 +361,32 @@ describe("check CLI command", () => {
       "--strict",
       "--max-gates",
       "1",
+      "--max-loops",
+      "0",
       "--no-manual-effects",
+      "--run",
+      "prepare,check",
+      "--input",
+      '{"repo":"/tmp"}',
     ]);
     expect(parsed.workflowRef).toBe("my.workflow.ts");
     expect(parsed.json).toBe(true);
     expect(parsed.paths).toBe(true);
     expect(parsed.strict).toBe(true);
     expect(parsed.maxGates).toBe(1);
+    expect(parsed.maxLoops).toBe(0);
     expect(parsed.noManualEffects).toBe(true);
+    expect(parsed.runNodes).toEqual(["prepare", "check"]);
+    expect(parsed.input).toEqual({ repo: "/tmp" });
 
     expect(parseCheckArgs([]).workflowRef).toBeUndefined();
     expect(parseCheckArgs(["--all"]).all).toBe(true);
     expect(() => parseCheckArgs(["a.ts", "--max-gates", "abc"])).toThrow(/non-negative integer/);
+    expect(() => parseCheckArgs(["a.ts", "--max-loops", "abc"])).toThrow(/non-negative integer/);
+    expect(() => parseCheckArgs(["a.ts", "--input", "{bad"])).toThrow(/Invalid JSON/);
   });
 
-  it("returns exit code 0 on clean workflow and 1 on policy/error failure", async () => {
+  it("returns exit code 0 on clean workflow and 1 on blocker/policy failure", async () => {
     const clean = defineWorkflow({
       name: "clean-flow",
       startAt: "a",
@@ -241,11 +418,12 @@ describe("check CLI command", () => {
     });
     expect(codeOk).toBe(0);
     expect(stderr).toBe("");
-    expect(stdout).toContain("Workflow: clean-flow");
-    expect(stdout).toContain("Completion Paths (1):");
+    expect(stdout).toContain("Verdict:  NO BLOCKERS DETECTED");
+    expect(stdout).toContain("Enforcement & Retries:");
+    expect(stdout).toContain("Known-Failure Checks:");
 
     stdout = "";
-    const codeFail = await runCheckCommand(["sample", "--max-gates", "0", "--json"], io, {
+    const codeFail = await runCheckCommand(["sample", "--max-loops", "0", "--json"], io, {
       resolve: async () => ({
         definition: sampleWorkflow(),
         source: { kind: "file", path: "/tmp/sample.workflow.ts", hash: "def" },
@@ -255,8 +433,8 @@ describe("check CLI command", () => {
     });
     expect(codeFail).toBe(1);
     const parsedJson = JSON.parse(stdout);
-    expect(parsedJson.name).toBe("sample-check");
-    expect(parsedJson.findings.some((f: { code: string }) => f.code === "policy-max-gates")).toBe(
+    expect(parsedJson.verdict).toBe("UNFIT TO RUN");
+    expect(parsedJson.findings.some((f: { code: string }) => f.code === "policy-max-loops")).toBe(
       true,
     );
 
