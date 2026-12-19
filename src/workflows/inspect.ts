@@ -19,7 +19,7 @@ import type {
 } from "./types.js";
 
 export type InspectionSeverity = "error" | "warn" | "info";
-export type InspectionVerdict = "UNFIT TO RUN" | "NO BLOCKERS DETECTED";
+export type InspectionVerdict = "UNFIT TO RUN" | "INCOMPLETE" | "NO BLOCKERS DETECTED";
 
 export type InspectionFindingCode =
   | "gate-missing-choice-edge"
@@ -169,6 +169,8 @@ export type WorkflowInspectionOptions = {
 
 export type WorkflowInspection = {
   verdict: InspectionVerdict;
+  verdictDetail: string;
+  suggestedProbeNodes: string[];
   name: string;
   title?: string;
   startAt: string;
@@ -309,7 +311,7 @@ export function inspectWorkflow(
     }
   }
 
-  // Policy caps
+  // Policy caps (retry loops block by default unless --max-loops <n> is explicitly passed).
   if (options.maxGates !== undefined && gates.length > options.maxGates) {
     findings.push({
       severity: "error",
@@ -318,11 +320,13 @@ export function inspectWorkflow(
     });
   }
 
-  if (options.maxLoops !== undefined && paths.cycles.length > options.maxLoops) {
+  const effectiveMaxLoops = options.maxLoops ?? 0;
+  if (paths.cycles.length > effectiveMaxLoops) {
+    const loopList = paths.cycles.map((c) => c.nodes.join(" -> ")).join("; ");
     findings.push({
       severity: "error",
       code: "policy-max-loops",
-      message: `Policy violation: workflow has ${paths.cycles.length} retry loop(s), exceeding --max-loops ${options.maxLoops}.`,
+      message: `Retry loop detected (${loopList}): ${paths.cycles.length} loop(s) exceed limit ${effectiveMaxLoops} (pass --max-loops ${paths.cycles.length} if approved).`,
     });
   }
 
@@ -352,12 +356,35 @@ export function inspectWorkflow(
   };
 
   const registry = buildRegistryScoreboard(findings, options.probe);
-  const verdict: InspectionVerdict = findings.some((f) => f.severity === "error")
-    ? "UNFIT TO RUN"
-    : "NO BLOCKERS DETECTED";
+  const blockers = findings.filter((f) => f.severity === "error");
+  const notRunCount = registry.filter((r) => r.status === "NOT CHECKED").length;
+  const suggestedProbeNodes = suggestSafeProbeNodes(executable);
+
+  let verdict: InspectionVerdict;
+  let verdictDetail: string;
+  if (blockers.length > 0) {
+    verdict = "UNFIT TO RUN";
+    const first = blockers[0]?.message ?? "blocking finding(s)";
+    const extra = blockers.length > 1 ? ` (+${blockers.length - 1} more)` : "";
+    const uncheckedNote =
+      notRunCount > 0 ? ` | ${notRunCount} of ${registry.length} checks not run` : "";
+    verdictDetail = `${first}${extra}${uncheckedNote}`;
+  } else if (notRunCount > 0) {
+    verdict = "INCOMPLETE";
+    const runHint =
+      suggestedProbeNodes.length > 0
+        ? `run with --run ${suggestedProbeNodes.join(",")} --input '{...}'`
+        : `run with --run <nodes> --input '{...}'`;
+    verdictDetail = `${notRunCount} of ${registry.length} known-failure checks NOT RUN (${runHint})`;
+  } else {
+    verdict = "NO BLOCKERS DETECTED";
+    verdictDetail = `all ${registry.length} known-failure checks passed`;
+  }
 
   return {
     verdict,
+    verdictDetail,
+    suggestedProbeNodes,
     name: executable.name,
     ...(typeof executable.title === "string"
       ? { title: executable.title }
@@ -714,6 +741,24 @@ function buildRegistryScoreboard(
             : "static return-object scan passed (pass --run for live round-trip)",
     },
   ];
+}
+
+function suggestSafeProbeNodes(workflow: WorkflowDefinition): string[] {
+  const candidates: string[] = [];
+  for (const [nodeId, node] of Object.entries(workflow.nodes)) {
+    if (nodeId === workflow.startAt && node.nodeType === "compute") {
+      candidates.push(nodeId);
+      continue;
+    }
+    if (
+      node.nodeType === "action" &&
+      node.effect?.recovery !== "manual" &&
+      /\b(check|lint|test|verify|browser|playwright|validate)\b/i.test(nodeId)
+    ) {
+      candidates.push(nodeId);
+    }
+  }
+  return candidates;
 }
 
 function nodeDisplayKind(node: WorkflowNodeDefinition): string {

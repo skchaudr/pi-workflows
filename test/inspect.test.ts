@@ -218,7 +218,8 @@ describe("inspectWorkflow", () => {
     });
 
     const result = inspectWorkflow(sanitized);
-    expect(result.verdict).toBe("NO BLOCKERS DETECTED");
+    expect(result.verdict).toBe("INCOMPLETE");
+    expect(result.verdictDetail).toContain("4 of 5 known-failure checks NOT RUN");
     expect(result.findings.some((f) => f.code === "json-roundtrip-undefined")).toBe(false);
   });
 
@@ -238,7 +239,16 @@ describe("inspectWorkflow", () => {
     expect(mermaid).toContain("$result.outcome=failed");
   });
 
-  it("enforces --max-gates, --max-loops, and --no-manual-effects policies", () => {
+  it("blocks retry loops by default and enforces --max-gates, --max-loops, and --no-manual-effects", () => {
+    const defaultResult = inspectWorkflow(sampleWorkflow());
+    expect(defaultResult.verdict).toBe("UNFIT TO RUN");
+    expect(
+      defaultResult.findings.some((f) => f.code === "policy-max-loops" && f.severity === "error"),
+    ).toBe(true);
+
+    const allowedLoop = inspectWorkflow(sampleWorkflow(), { maxLoops: 1 });
+    expect(allowedLoop.findings.some((f) => f.code === "policy-max-loops")).toBe(false);
+
     const result = inspectWorkflow(sampleWorkflow(), {
       maxGates: 0,
       maxLoops: 0,
@@ -301,11 +311,16 @@ describe("runWorkflowProbe", () => {
       nodes: {
         prepare: wf.nodes.prepare!,
         passingCheck: wf.nodes.passingCheck!,
+        browser: action({
+          effect: idempotentEffect("probe.browser"),
+          run: () => ({ ok: true }),
+        }),
         done: wf.nodes.done!,
       },
       edges: [
         { from: "prepare", to: "passingCheck" },
-        { from: "passingCheck", switch: { on: "$.route", cases: { done: "done" } } },
+        { from: "passingCheck", switch: { on: "$.route", cases: { done: "browser" } } },
+        { from: "browser", to: "done" },
       ],
     });
 
@@ -316,16 +331,25 @@ describe("runWorkflowProbe", () => {
     expect(inspBadInput.verdict).toBe("UNFIT TO RUN");
     expect(inspBadInput.registry.find((r) => r.id === "F-028")?.status).toBe("CHECKED (FAIL)");
 
-    // Passing probe marks F-028, F-035, F-037, F-041 as CHECKED (PASS)
-    const okProbe = await runWorkflowProbe(validWf, {
+    // Partial probe (without browser) stays INCOMPLETE because F-038/F-040 was not run
+    const partialProbe = await runWorkflowProbe(validWf, {
       nodeIds: ["prepare", "passingCheck"],
       input: { repo: "/tmp" },
     });
-    expect(okProbe.inputValid).toBe(true);
-    expect(okProbe.steps.every((s) => s.outcome === "ok")).toBe(true);
-    const inspOk = inspectWorkflow(validWf, { probe: okProbe });
-    expect(inspOk.verdict).toBe("NO BLOCKERS DETECTED");
-    expect(inspOk.registry.find((r) => r.id === "F-035")?.status).toBe("CHECKED (PASS)");
+    expect(partialProbe.inputValid).toBe(true);
+    const inspPartial = inspectWorkflow(validWf, { probe: partialProbe });
+    expect(inspPartial.verdict).toBe("INCOMPLETE");
+    expect(inspPartial.registry.find((r) => r.id === "F-035")?.status).toBe("CHECKED (PASS)");
+
+    // Full probe (prepare + check + browser) passes all 5 checks -> NO BLOCKERS DETECTED
+    const fullProbe = await runWorkflowProbe(validWf, {
+      nodeIds: ["prepare", "passingCheck", "browser"],
+      input: { repo: "/tmp" },
+    });
+    expect(fullProbe.steps.every((s) => s.outcome === "ok")).toBe(true);
+    const inspFull = inspectWorkflow(validWf, { probe: fullProbe });
+    expect(inspFull.verdict).toBe("NO BLOCKERS DETECTED");
+    expect(inspFull.registry.every((r) => r.status === "CHECKED (PASS)")).toBe(true);
 
     // Live undefined property fails strict JSON round-trip (F-041)
     const badJsonWf = defineWorkflow({
@@ -418,7 +442,7 @@ describe("check CLI command", () => {
     });
     expect(codeOk).toBe(0);
     expect(stderr).toBe("");
-    expect(stdout).toContain("Verdict:  NO BLOCKERS DETECTED");
+    expect(stdout).toContain("Verdict:  INCOMPLETE — 4 of 5 known-failure checks NOT RUN");
     expect(stdout).toContain("Enforcement & Retries:");
     expect(stdout).toContain("Known-Failure Checks:");
 

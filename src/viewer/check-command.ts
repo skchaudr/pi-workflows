@@ -288,7 +288,7 @@ export function formatInspectionReport(
     .map(([k, v]) => `${v} ${k}`)
     .join(", ");
 
-  lines.push(`Verdict:  ${inspection.verdict}`);
+  lines.push(`Verdict:  ${inspection.verdict} — ${inspection.verdictDetail}`);
   lines.push(`Workflow: ${inspection.name}${inspection.title ? ` — ${inspection.title}` : ""}`);
   lines.push(
     `Graph:    ${inspection.nodeCount} nodes (${typeSummary}), ${inspection.edgeCount} edges, start=${inspection.startAt}${inspection.maxSteps === undefined ? "" : `, maxSteps=${inspection.maxSteps}`}`,
