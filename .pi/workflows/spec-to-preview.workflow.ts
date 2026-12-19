@@ -150,6 +150,7 @@ export default defineWorkflow({
     generate: agent({
       agent: "claude",
       model: "claude-fable-5-2",
+      timeoutMs: null,
       allowedTools: [],
       prompt: ({ outputs }) =>
         [
@@ -184,6 +185,7 @@ export default defineWorkflow({
     }),
     check: action({
       effect: idempotentEffect("estimator.check"),
+      timeoutMs: null,
       run: async ({ outputs, signal }) => {
         const { repo } = outputs.prepare as Packet;
         const testsOnly =
@@ -233,6 +235,7 @@ export default defineWorkflow({
     visual_review: agent({
       agent: "claude",
       model: "sonnet",
+      timeoutMs: null,
       allowedTools: ["Read"],
       prompt: ({ outputs }) => {
         const { pairs, motion } = outputs.browser as Evidence;
@@ -264,7 +267,11 @@ export default defineWorkflow({
           if (outputs.repair) return { route: "land", issues };
           return { route: "repair", issues, pairs: [], recheck: "recheck" };
         }
-        const review = outputs.visual_review as Review;
+        // A failed review is advisory: judge on the motion evidence alone.
+        const review = (outputs.visual_review as Review | undefined) ?? {
+          defects: [],
+          findings: [],
+        };
         const { pairs, motion } = outputs.browser as Evidence;
         const issues = [...motion.defects, ...review.defects.map((d) => d.pair + ": " + d.issue)];
         if (!issues.length) return { route: "land" };
@@ -290,6 +297,7 @@ export default defineWorkflow({
     repair: agent({
       agent: "claude",
       model: "claude-fable-5-2",
+      timeoutMs: null,
       allowedTools: ["Read"],
       prompt: ({ outputs }) => {
         const { sources } = outputs.prepare as Packet;
@@ -339,7 +347,8 @@ export default defineWorkflow({
     }),
     preview: action({
       effect: idempotentEffect("estimator.preview"),
-      run: async ({ outputs, state, signal }) => {
+      timeoutMs: null,
+      run: async ({ outputs, results, state, signal }) => {
         const { repo } = outputs.prepare as Packet;
         const { sha } = outputs.land as { sha: string };
         const preview = await previewUrl(repo, signal, sha);
@@ -356,7 +365,8 @@ export default defineWorkflow({
           branch,
           sha,
           checks,
-          visualReview: outputs.visual_review,
+          visualReview: outputs.visual_review ?? { failed: results.visual_review?.error },
+          repairError: results.repair?.outcome === "failed" ? results.repair.error : undefined,
           remainingIssues: (outputs.assess as { issues?: string[] } | undefined)?.issues ?? [],
           elapsedMs: Date.now() - Date.parse(state.startedAt),
           agentSteps: state.steps.filter((step) => step.nodeType === "agent").length,
@@ -373,9 +383,16 @@ export default defineWorkflow({
       from: "browser",
       switch: { on: "$result.outcome", cases: { ok: "visual_review", failed: "assess" } },
     },
-    { from: "visual_review", to: "assess" },
+    {
+      from: "visual_review",
+      switch: { on: "$result.outcome", cases: { ok: "assess", failed: "assess" } },
+    },
     { from: "assess", switch: { on: "$.route", cases: { land: "land", repair: "repair" } } },
-    { from: "repair", to: "apply" },
+    // A dead repair lands the checked first version and reports what remains.
+    {
+      from: "repair",
+      switch: { on: "$result.outcome", cases: { ok: "apply", failed: "land" } },
+    },
     { from: "land", to: "push" },
     { from: "push", to: "preview" },
   ],

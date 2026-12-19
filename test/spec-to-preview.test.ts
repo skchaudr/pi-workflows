@@ -156,6 +156,18 @@ describe("spec-to-preview workflow", () => {
     });
   });
 
+  it("lands after a failed visual review or repair", () => {
+    const failure = { outcome: "failed", error: "no submission" };
+    expect(resolveNext(edges, "visual_review", undefined, failure as never)).toBe("assess");
+    expect(assess({}, { visual_review: failure })).toEqual({ route: "land" });
+    expect(resolveNext(edges, "repair", undefined, failure as never)).toBe("land");
+  });
+
+  it("sets no deadline on agent, check and preview nodes", () => {
+    for (const name of ["generate", "check", "visual_review", "repair", "preview"])
+      expect(nodes[name]?.timeoutMs).toBeNull();
+  });
+
   it("always lands after the repair and lists failed tests or build", () => {
     const failed = { failures: ["failing-test", "build error"], buildPassed: false };
     expect(assess({ repair: generate, check: failed })).toEqual({
@@ -177,7 +189,7 @@ describe("spec-to-preview workflow", () => {
     expect(first).toMatchObject({ route: "assess", buildPassed: true });
     const decision = assess({ check: first });
     expect(decision.issues[0]).toContain("failing-test");
-    expect(resolveNext(edges, "repair", {})).toBe("apply");
+    expect(resolveNext(edges, "repair", {}, { outcome: "ok" } as never)).toBe("apply");
     const repair = { tests: "corrected tests" };
     const apply = await runAction("apply", { ...outputs, generate, repair });
     expect(await runAction("check", { ...outputs, check: first, repair, apply })).toMatchObject({
