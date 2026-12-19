@@ -359,7 +359,8 @@ export default defineWorkflow({
               failed: error.message,
             }))
           : { skipped: "no preview" };
-        return {
+        // PIW rejects undefined fields (run 3 crashed here), so round-trip through JSON to drop them.
+        const result = {
           url: url ? url + "/?estimate" : undefined,
           previewError: "error" in preview ? preview.error : undefined,
           branch,
@@ -371,6 +372,7 @@ export default defineWorkflow({
           elapsedMs: Date.now() - Date.parse(state.startedAt),
           agentSteps: state.steps.filter((step) => step.nodeType === "agent").length,
         };
+        return JSON.parse(JSON.stringify(result));
       },
     }),
   },
