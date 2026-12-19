@@ -49,3 +49,5 @@ Checked on the Air against `aqua-stone-studio` at `a01ef28` (main) and `f1a7f638
 Agree on any additional enforcement before adding it. The proposal adds no file or tool caps, source timestamp checks, pixel thresholds, extra approval gates or security reviewers. Disclose inherited PIW and ACPX tool permissions, timeouts and recovery behavior when authoring the definition. Keep the [existing recovery contract](../DESIGN_PHILOSOPHY.md#required-recovery-behavior).
 
 Measure elapsed time from start to verified URL, including generation, checks, visual review, repairs and deployment. The initial 4–10 minute estimate is a hypothesis. Record actual model calls separately from workflow steps.
+
+Run results: [Spec to preview run log](2026-12-18-spec-to-preview-run-log.md).
