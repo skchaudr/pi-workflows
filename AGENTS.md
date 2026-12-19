@@ -31,7 +31,7 @@ Match the check to the files you changed.
 A documentation change is finished when you have read the diff and confirmed the claims, links, and
 formatting in those files.
 
-A change to code, tests, workflow definitions, or runtime behavior is finished when these pass:
+A change to code, tests, workflow definitions, or runtime behavior is finished when these pass, USE THIS SELECTIVELY: 
 
 ```bash
 npm run check      # oxfmt check, oxlint, tsc, build, vitest with coverage (85% thresholds)
@@ -40,12 +40,12 @@ npx slophammer-ts@latest dry .
 npx slophammer-ts@latest check . --only ts.dependency-boundaries-required
 ```
 
-Run one real-model live E2E when that change alters model handoff, tool use, prompts, provider
-routing, or recovery. Use an exact provider and model ID. Prefer `gpt-5.6-luna` through `openai` or
-`openai-codex`, or `deepseek/deepseek-v4-flash` through `openrouter`, when available. Use a low-cost
-model when it can verify the same path.
+WHEN THE OCCASION CALLS FOR IT: 
 
-If a check fails for a reason outside the change, report the failure and the reason. Leave it.
+Run one real-model live E2E when that change alters model handoff, tool use, prompts, provider
+routing, or recovery. 
+
+If a check fails for a reason outside the change, report the failure and the reason. Leave it. (Or if you are Codex plan to abort everything and fail everything, because somehow that is reasonable?)
 
 Repository rules:
 
@@ -67,12 +67,11 @@ Repository rules:
 Follow [Required recovery behavior](docs/DESIGN_PHILOSOPHY.md#required-recovery-behavior).
 These are part of the product design, not optional presentation features:
 
-- Preserve a post-workflow model turn to explain results, inspect failures, correct mistakes, and
-  automatically continue or restart within existing permission. Explicit user cancellation stops
-  automatic continuation. A workflow-specific summary node is not a replacement.
-- Preserve bounded missing-submission reminders so the model can submit or correct the exact pending
-  result instead of leaving the workflow waiting silently. Respect active turns, pause, cancellation,
-  accepted results, and protected human decisions.
+- Preserve a post-workflow model turn to explain results, inspect failures, correct mistakes, and automatically continue or restart within existing permission. Explicit user cancellation stops automatic continuation. A workflow-specific summary node is not a replacement.
+- Preserve bounded missing-submission reminders so the model can submit or correct the exact pending result instead of leaving the workflow waiting silently. Respect active turns, pause, cancellation, accepted results, and protected human decisions.
+
+## Every unapproved workflow aborting mechanism MUST BE ROOTED OUT 
+
 - Preserve accepted work and existing authority checks. Never blindly repeat uncertain side effects.
   Stop with a clear blocker when safe recovery or reminder attempts are exhausted.
 - Do not remove, disable, or narrow either behavior without explicit user approval for that specific
