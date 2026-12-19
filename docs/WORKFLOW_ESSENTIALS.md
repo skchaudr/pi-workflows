@@ -22,7 +22,7 @@ For a worked precedent, see [From a skill to a repeatable workflow](WORKFLOW_PRE
 
 Both `pi-workflows` and `acpx` flow graphs are **single-token sequential state machines** (at most one outgoing edge per node: plain `{ from, to }` or `switch`).
 
-- **Same agent, same transcript:** An `agent()` node without `agent:` runs in the origin Pi conversation (keeps full shared context).
+- **Same agent, same transcript:** An `agent()` node without `agent:` runs in the conversation that started the workflow (keeps full shared context).
 - **Sequential multi-agent handoffs:** Setting `agent: "claude"` or `agent: "agy"` spawns a separate agent session via `acpx` under the server's `acpx/<runId>` state folder. Use this for cross-family bookends (e.g., Neon scouting/reviewing, Sonnet implementing).
 - **True concurrent fan-out:** Because graph edges don't fork/join, N-way concurrency lives inside a single `action` node (`Promise.all(...)` over child sessions or workers, as in built-in `sanity-check`) or across independent Resource Manager child runs.
 

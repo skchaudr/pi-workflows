@@ -30,7 +30,7 @@ Design the smallest graph that does the job. Teach each stage what it needs; do 
 
 ## Agents, models and permissions
 
-- An `agent()` without `agent:` runs in the origin Pi conversation and shares its context. `agent: "claude"` or `"agy"` starts a separate session through ACPX.
+- An `agent()` without `agent:` runs in the conversation that started the workflow and shares its context. `agent: "claude"` or `"agy"` starts a separate session through ACPX.
 - Put boundaries in the harness, not the prompt: `allowedTools`, scoped commands such as `Bash(cargo check:*)`, `maxToolCalls` for agy.
 - Scope commands; do not strip the shell from a coding stage that needs a compile loop.
 - Give a finding stage the same reach for submitting as for reading. Narrowing only what it may submit throws away what it found.

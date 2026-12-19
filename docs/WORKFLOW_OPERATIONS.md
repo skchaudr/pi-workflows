@@ -101,7 +101,7 @@ Follow these rules:
 - Bound ordinary loops with `maxSteps` or another clear finish rule.
 - Use a controller instead of a workflow for indefinite resource reconciliation.
 - Make model work explicit and bounded. Preserve the required post-workflow recovery turn and missing-submission reminders in [Design philosophy](DESIGN_PHILOSOPHY.md#required-recovery-behavior). A summary node or passive terminal notice does not replace recovery. Do not remove these behaviors to simplify the graph or message delivery. Their general runtime restoration is still pending; do not claim that narrower repair steps provide it.
-- Preserve the single active workflow rule in one Pi session.
+- Preserve the single active workflow rule in one session.
 
 Read [WORKFLOW_ESSENTIALS.md](WORKFLOW_ESSENTIALS.md) first for the consolidated do/don't playbook and harness rules. Read [WORKFLOWS.md](WORKFLOWS.md) before creating or changing a workflow. Read [WORKFLOW_COMPOSITION.md](WORKFLOW_COMPOSITION.md) for nested workflows. Read [HUMAN_DECISIONS.md](HUMAN_DECISIONS.md) before adding a human gate or channel. Read [DESIGN_PHILOSOPHY.md](DESIGN_PHILOSOPHY.md) before adding public primitives. Use the examples under [../examples/workflows](../examples/workflows) as starting points.
 

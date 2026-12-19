@@ -21,7 +21,7 @@ The `workflow` tool schema is the authority for call shapes. The current step me
 - Report high load, memory pressure, heat warnings, a pinned core or a runaway process first. Diagnose it immediately, even if the load drops. [Identify the process and verify the intervention](../../docs/WORKFLOW_OPERATIONS.md#supervise-agents-and-their-processes).
 - `status` reads the active run, or the run named by `runId`.
 - When the user says continue or resume, call `resume` at once. Do not call `status` first.
-- `pause`, `resume` and `cancel` act on the current active run. One active workflow per Pi session.
+- `pause`, `resume` and `cancel` act on the current active run. One active workflow per session.
 - `answer` completes the exact ordinary checkpoint request. It cannot finish an agent step or a protected `humanDecision()` gate; those need the authorized human channel.
 - Do not poll a workflow that schedules its own work. Use the `monitor` skill for monitoring requests.
 - Running and queued runs keep their original definition. Explain what a new run would repeat before proposing a restart.
