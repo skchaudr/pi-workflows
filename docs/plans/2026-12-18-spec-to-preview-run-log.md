@@ -61,3 +61,11 @@ must pass. Only then start the workflow.
 - Uncommitted: the visual review after the repair lands with its remaining issues instead of
   stopping the run (`spec-to-preview.workflow.ts:259`). Waiting for Sab to keep or revert.
 - Aqua Stone `main` fails 74 vision-board tests in a full suite run. Cause unknown.
+
+## Run 3 precheck
+
+`64f92e2` fixed the three run 2 problems and one more found by running each step by hand against
+`refs/piw/run1-fable`: the motion script counted hover transitions and the modal's finished fade-in
+as reduced-motion fades. Results before run 3: estimator tests 23 of 23, lint 0 errors, build OK,
+browser 78 cases, 16 screenshot pairs, 14 motion pairs, 0 defects. The Sonnet visual review, push
+and preview remain unexercised.
