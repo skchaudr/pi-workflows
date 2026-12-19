@@ -69,3 +69,16 @@ must pass. Only then start the workflow.
 as reduced-motion fades. Results before run 3: estimator tests 23 of 23, lint 0 errors, build OK,
 browser 78 cases, 16 screenshot pairs, 14 motion pairs, 0 defects. The Sonnet visual review, push
 and preview remain unexercised.
+
+## Run 3: `20261219T032055733Z-estimator-from-change-125be514`
+
+Result: the preview exists, but the run is marked failed at its last step.
+
+- Every step through push passed. Sonnet's review found defects, and Fable's one repair fixed the
+  real ones (price and "per year" wrapping at 390 px, the site photos box width).
+- Pushed `feat/estimator-rework` at `678927d`. Vercel preview:
+  https://aqua-stone-studio-okhnsawex-skchaudrs-projects.vercel.app/?estimate (HTTP 200).
+- The preview node returned `undefined` fields, and PIW rejected its output. Fixed in `58a9159`.
+- The four issues left are mockup-only demo content (the "Demo copy" notice and prefilled
+  Taylor details), which the plan says to omit.
+- Total time: about 11 minutes, from start at 19:20:55 to push.
