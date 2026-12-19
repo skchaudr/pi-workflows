@@ -192,9 +192,16 @@ export default defineWorkflow({
           ["npm", "run", "lint"],
           ...(testsOnly && previous?.buildPassed ? [] : [["npm", "run", "build"]]),
         ];
-        const results = await Promise.allSettled(
-          jobs.map(([bin, ...args]) => command(repo, signal, bin!, ...args)),
-        );
+        // One at a time: concurrent lint read the build's temporary vite config and crashed (run 2).
+        const results: PromiseSettledResult<string>[] = [];
+        for (const [bin, ...args] of jobs) {
+          results.push(
+            await command(repo, signal, bin!, ...args).then(
+              (value) => ({ status: "fulfilled", value }) as const,
+              (reason) => ({ status: "rejected", reason }) as const,
+            ),
+          );
+        }
         signal.throwIfAborted();
         const failures = results.flatMap((result) =>
           result.status === "rejected"
@@ -256,7 +263,8 @@ export default defineWorkflow({
         const { pairs, motion } = outputs.browser as Evidence;
         const issues = [...motion.defects, ...review.defects.map((d) => d.pair + ": " + d.issue)];
         if (!issues.length) return { route: "land" };
-        if (outputs.repair) throw Error("After targeted repair: " + issues.join("\n"));
+        // Visual review is advisory: after the one repair, land anyway and report what remains.
+        if (outputs.repair) return { route: "land", issues };
         const affected = (pair: Pair) => review.defects.some((d) => d.pair === pairName(pair));
         const motionIssues = motion.defects.length || motion.pairs.some(affected);
         const staticIssues = pairs.some(affected);
@@ -337,6 +345,7 @@ export default defineWorkflow({
           sha,
           checks,
           visualReview: outputs.visual_review,
+          remainingIssues: (outputs.assess as { issues?: string[] } | undefined)?.issues ?? [],
           elapsedMs: Date.now() - Date.parse(state.startedAt),
           agentSteps: state.steps.filter((step) => step.nodeType === "agent").length,
         };

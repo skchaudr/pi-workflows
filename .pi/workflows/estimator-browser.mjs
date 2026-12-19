@@ -203,6 +203,15 @@ async function pairsAndJourney(page, ref, url, leads) {
   return pairs;
 }
 
+// The site's "Your estimate is ready." toast covers Start over and blocked run 2. Hide toasts.
+function hideToasts() {
+  addEventListener("DOMContentLoaded", () => {
+    const style = document.createElement("style");
+    style.textContent = "[data-sonner-toaster] { display: none !important; }";
+    document.head.append(style);
+  });
+}
+
 await mkdir(directory, { recursive: true });
 const browser = await chromium.launch({ channel: "chrome" });
 let server;
@@ -220,6 +229,7 @@ try {
   let pairs = [];
   if (recheck !== "motion") {
     const context = await browser.newContext({ reducedMotion: "reduce" });
+    await context.addInitScript(hideToasts);
     const ref = await reference(await context.newPage());
     const page = await context.newPage();
     const leads = [];

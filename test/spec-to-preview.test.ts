@@ -133,7 +133,8 @@ describe("spec-to-preview workflow", () => {
     expect(assess({ repair: generate, visual_review: { defects: [], findings: [] } }).route).toBe(
       "land",
     );
-    expect(() => assess({ repair: generate, visual_review })).toThrow("missing blue ring");
+    expect(assess({ repair: generate, visual_review })).toMatchObject({ route: "land" });
+    expect(assess({ repair: generate, visual_review }).issues.join()).toContain("missing blue ring");
   });
 
   it("uses reduced-motion evidence even when the reviewer sees no defect", () => {

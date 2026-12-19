@@ -14,7 +14,14 @@ async function sample(target, kind) {
       const { activeDuration } = a.effect.getComputedTiming();
       if (!Number.isFinite(activeDuration) || activeDuration === 0) return false;
       const frames = a.effect.getKeyframes();
-      if (kind === "fade") return frames.some((f) => f.opacity !== undefined);
+      // A step fade is a running CSS animation. Hover transitions and the modal's finished
+      // open fade-in are not, and counted as false reduced-motion fades in the run 3 precheck.
+      if (kind === "fade")
+        return (
+          a instanceof CSSAnimation &&
+          a.playState === "running" &&
+          frames.some((f) => f.opacity !== undefined)
+        );
       return (
         /rip|ring/i.test(a.animationName ?? "") ||
         (frames.some((f) => f.opacity !== undefined) &&
@@ -106,6 +113,14 @@ export async function motionPasses(browser, reference, url, directory) {
       hasTouch: width === 390,
       reducedMotion: reduced ? "reduce" : "no-preference",
     });
+    // The site's "Your estimate is ready." toast covers Start over and blocked run 2. Hide toasts.
+    await context.addInitScript(() =>
+      addEventListener("DOMContentLoaded", () => {
+        const style = document.createElement("style");
+        style.textContent = "[data-sonner-toaster] { display: none !important; }";
+        document.head.append(style);
+      }),
+    );
     try {
       const run = async (root, side) =>
         exercise(root, width, reduced, async (name, target) => {
