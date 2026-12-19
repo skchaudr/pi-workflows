@@ -134,7 +134,9 @@ describe("spec-to-preview workflow", () => {
       "land",
     );
     expect(assess({ repair: generate, visual_review })).toMatchObject({ route: "land" });
-    expect(assess({ repair: generate, visual_review }).issues.join()).toContain("missing blue ring");
+    expect(assess({ repair: generate, visual_review }).issues.join()).toContain(
+      "missing blue ring",
+    );
   });
 
   it("uses reduced-motion evidence even when the reviewer sees no defect", () => {
@@ -154,14 +156,12 @@ describe("spec-to-preview workflow", () => {
     });
   });
 
-  it("stops after the repair only on a failed estimator test or build", () => {
-    const lint = { failures: ["lint error"], blocking: false, buildPassed: true };
-    expect(assess({ repair: generate, check: lint })).toEqual({
+  it("always lands after the repair and lists failed tests or build", () => {
+    const failed = { failures: ["failing-test", "build error"], buildPassed: false };
+    expect(assess({ repair: generate, check: failed })).toEqual({
       route: "land",
-      issues: ["lint error"],
+      issues: ["failing-test", "build error"],
     });
-    const tests = { failures: ["failing-test"], blocking: true, buildPassed: true };
-    expect(() => assess({ repair: generate, check: tests })).toThrow("failing-test");
   });
 
   it("preserves the branch and passed build for a tests-only repair", async () => {

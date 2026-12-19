@@ -100,26 +100,30 @@ async function push(repo: string, signal: AbortSignal, sha: string) {
   }
 }
 
-async function previewUrl(repo: string, signal: AbortSignal, sha: string) {
-  let last = "waiting for deployment";
-  let uncertain = false;
+// Returns the preview URL, or the reason there is none. A failed or missing preview is reported
+// in the result; it never fails the run (only a failed push does).
+const previewDeadlineMs = 15 * 60_000;
+async function previewUrl(
+  repo: string,
+  signal: AbortSignal,
+  sha: string,
+): Promise<{ url: string } | { error: string }> {
+  const deadline = Date.now() + previewDeadlineMs;
+  let last = "no deployment yet";
   for (;;) {
     try {
       const status = await deploymentStatus(repo, signal, sha);
       if (status?.state === "success" && status.environment_url)
-        return status.environment_url as string;
+        return { url: status.environment_url as string };
       last = status ? status.state + " " + (status.description ?? "") : "no deployment yet";
-      if (["error", "failure", "inactive"].includes(status?.state)) throw Error(last);
-      uncertain = false;
+      if (["error", "failure", "inactive"].includes(status?.state))
+        return { error: `Vercel preview for ${sha}: ${last}` };
     } catch (error) {
       signal.throwIfAborted();
-      const head = await remoteHead(repo, signal);
-      if (uncertain || head !== sha)
-        throw Error(
-          `Preview ${sha}: ${branch} at ${head || "absent"}, last status ${last}. ${error}`,
-        );
-      uncertain = true;
+      last = "lookup failed: " + String(error);
     }
+    if (Date.now() > deadline)
+      return { error: `No Vercel preview for ${sha} after 15 minutes. Last status: ${last}` };
     await sleep(5000, undefined, { signal });
   }
 }
@@ -210,8 +214,6 @@ export default defineWorkflow({
         );
         return {
           failures,
-          // Only a failed estimator test or build may stop the run after the repair.
-          blocking: results[0]!.status === "rejected" || results[2]?.status === "rejected",
           buildPassed: results[2]?.status !== "rejected",
           route: failures.length ? "assess" : "browser",
         };
@@ -252,15 +254,13 @@ export default defineWorkflow({
     }),
     assess: compute({
       run: ({ outputs, results }) => {
-        const { failures, blocking } = outputs.check as { failures: string[]; blocking?: boolean };
+        const { failures } = outputs.check as { failures: string[] };
         const browserFailed = results.browser?.outcome === "failed";
         if (failures.length || browserFailed) {
           const issues = failures.length
             ? failures
             : [results.browser!.error ?? "Browser check failed"];
-          // After the one repair, stop only on a failed estimator test or build. Otherwise land
-          // the preview and report the remaining issues (lint or browser failures).
-          if (outputs.repair && blocking) throw Error("After targeted repair: " + issues.join("\n"));
+          // After the one repair, always land the preview and report what is still wrong.
           if (outputs.repair) return { route: "land", issues };
           return { route: "repair", issues, pairs: [], recheck: "recheck" };
         }
@@ -342,13 +342,17 @@ export default defineWorkflow({
       run: async ({ outputs, state, signal }) => {
         const { repo } = outputs.prepare as Packet;
         const { sha } = outputs.land as { sha: string };
-        const url = await previewUrl(repo, signal, sha);
+        const preview = await previewUrl(repo, signal, sha);
+        const url = "url" in preview ? preview.url : undefined;
         // The preview already exists here: report a failed preview check, do not fail the run.
-        const checks = await browser(repo, signal, state.runId, url).catch((error: Error) => ({
-          failed: error.message,
-        }));
+        const checks = url
+          ? await browser(repo, signal, state.runId, url).catch((error: Error) => ({
+              failed: error.message,
+            }))
+          : { skipped: "no preview" };
         return {
-          url: url + "/?estimate",
+          url: url ? url + "/?estimate" : undefined,
+          previewError: "error" in preview ? preview.error : undefined,
           branch,
           sha,
           checks,
