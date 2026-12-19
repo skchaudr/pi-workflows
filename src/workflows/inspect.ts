@@ -278,10 +278,10 @@ export function inspectWorkflow(
         });
         if (!handlesFailure) {
           findings.push({
-            severity: "error",
+            severity: "warn",
             code: "explicit-throw",
             nodeId,
-            message: `Compute node "${nodeId}" can throw (${nodeThrows[0]?.snippet}) and has no $result.outcome failure edge to a fixer agent.`,
+            message: `Compute node "${nodeId}" can throw (${nodeThrows[0]?.snippet}) and has no $result.outcome failure edge.`,
           });
         }
       }
@@ -323,13 +323,13 @@ export function inspectWorkflow(
     }
   }
 
-  // Verify that every $result.outcome = failed edge can actually reach a fixer agent turn.
+  // Note $result.outcome = failed edges that end without a fixer agent turn (INFO, not blocking).
   for (const [nodeId, edge] of edgeByFrom.entries()) {
     if ("switch" in edge && edge.switch.on === "$result.outcome") {
       const failedTarget = edge.switch.cases.failed;
       if (failedTarget && !canReachAgent(executable, edgeByFrom, failedTarget)) {
         findings.push({
-          severity: "error",
+          severity: "info",
           code: "failure-no-fixer-turn",
           nodeId,
           message: `Node "${nodeId}" routes $result.outcome=failed to "${failedTarget}", which ends without any fixer agent turn.`,
@@ -1088,10 +1088,10 @@ function inspectActionNode(
 
   if (!handlesFailure) {
     findings.push({
-      severity: "error",
+      severity: "info",
       code: "unhandled-failure",
       nodeId,
-      message: `${actionKind === "shell" ? "Shell" : "Action"} "${nodeId}" has no $result.outcome "failed" edge — failure aborts the run with no fixer agent turn.`,
+      message: `${actionKind === "shell" ? "Shell" : "Action"} "${nodeId}" has no $result.outcome "failed" edge — errors hard-stop the run.`,
     });
   } else if (!handlesTimeout) {
     findings.push({
@@ -1151,10 +1151,10 @@ function inspectAgentNode(
 
   if (!handlesFailure) {
     findings.push({
-      severity: "error",
+      severity: "info",
       code: "unhandled-failure",
       nodeId,
-      message: `Agent "${nodeId}" has no $result.outcome "failed" edge — failure aborts the run with no fixer agent turn.`,
+      message: `Agent "${nodeId}" has no $result.outcome "failed" edge — errors hard-stop the run.`,
     });
   } else if (!handlesTimeout) {
     findings.push({

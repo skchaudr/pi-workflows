@@ -137,7 +137,7 @@ function boundedRepairWorkflow() {
 }
 
 describe("inspectWorkflow", () => {
-  it("blocks unhandled failures, failure paths with no fixer turn, and unbounded loops", () => {
+  it("keeps unhandled failures and non-fixer failure routes as INFO, while blocking missing gate choices and unbounded loops", () => {
     const result = inspectWorkflow(sampleWorkflow());
 
     expect(result.name).toBe("sample-check");
@@ -152,17 +152,15 @@ describe("inspectWorkflow", () => {
       result.findings.some((f) => f.code === "gate-missing-choice-edge" && f.severity === "error"),
     ).toBe(true);
 
-    // Unhandled failure on deploy/plan blocks; `check -> failed -> recover (compute)` has no fixer turn -> blocks
+    // Plain nodes without failed edges and non-fixer failure routes stay INFO (do not force failed edges)
     expect(
-      result.findings.some(
-        (f) => f.code === "unhandled-failure" && f.nodeId === "deploy" && f.severity === "error",
-      ),
-    ).toBe(true);
+      result.findings.find((f) => f.code === "unhandled-failure" && f.nodeId === "deploy")
+        ?.severity,
+    ).toBe("info");
     expect(
-      result.findings.some(
-        (f) => f.code === "failure-no-fixer-turn" && f.nodeId === "check" && f.severity === "error",
-      ),
-    ).toBe(true);
+      result.findings.find((f) => f.code === "failure-no-fixer-turn" && f.nodeId === "check")
+        ?.severity,
+    ).toBe("info");
 
     // Unbounded loop (no maxSteps) blocks
     expect(
@@ -238,24 +236,37 @@ describe("inspectWorkflow", () => {
   it("honors committed approval exceptions and ignores uncommitted ones", () => {
     const wf = defineWorkflow({
       name: "needs-approval",
-      startAt: "step",
+      startAt: "check",
       nodes: {
-        step: action({
-          effect: idempotentEffect("demo.step"),
+        check: action({
+          effect: idempotentEffect("demo.check"),
           run: () => ({ ok: true }),
         }),
+        repair: agent({
+          agent: "claude",
+          model: "sonnet",
+          allowedTools: ["Read"],
+          prompt: ({ results }) => `Repair error: ${results.check?.error ?? ""}`,
+        }),
+        done: compute({ run: () => ({ ok: true }) }),
       },
-      edges: [],
+      edges: [
+        {
+          from: "check",
+          switch: { on: "$result.outcome", cases: { ok: "done", failed: "repair" } },
+        },
+        { from: "repair", to: "check" },
+      ],
     });
 
-    // Without approvals -> blocked on unhandled-failure
+    // Without approvals -> blocked on fixer-cannot-edit and cycle-unbounded
     expect(inspectWorkflow(wf).verdict).toBe("UNFIT TO RUN");
 
     // With committed approval -> downgraded to INFO (INCOMPLETE until --run)
     const approved = inspectWorkflow(wf, {
       approvals: {
-        allowFindings: ["unhandled-failure:step"],
-        reason: "Sab approved single-step action",
+        allowFindings: ["fixer-cannot-edit:repair", "cycle-unbounded"],
+        reason: "Sab approved read-only patcher",
       },
     });
     expect(approved.verdict).toBe("INCOMPLETE");
