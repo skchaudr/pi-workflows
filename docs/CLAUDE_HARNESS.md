@@ -51,3 +51,27 @@ The mod counts every tool call against the budget and refuses past it with the s
 - Whether a mod can send a model that stops without submitting back to work, as agy's `Stop` hook does.
 - Parallel tool calls in one assistant turn against the budget (the mod counts in one `update` before the call runs, so it should hold; not run).
 - A step with no `maxToolCalls`: it loads the mod too and should pass every call through; covered by unit tests only.
+
+## Shared sessions
+
+A Claude step with `session: "<name>"` runs in a Claude Code session shared by every Claude step of the same run that names the same session, the way plain Pi steps share the origin Pi conversation. A later step keeps what an earlier one read and decided. A step without `session` starts a fresh session as before. `session` is accepted on `agent: "claude"` only and is refused with `remote`: a remote agent cannot load the `step-budget` mod, which enforces each step's limits.
+
+- The session is created by the first step that names it, in acpx `persistent` mode under the key `workflow-session-<runId>-<name>-<hash>`, and kept open between steps by the runner process. It is closed when the run ends (completed, failed or cancelled), with its acpx record discarded.
+- acpx fixes `allowedTools` when a session is created, so the session gets the union of the `allowedTools` of every step in the workflow that names it, plus the workflow tool. Each step's own list is enforced by the mod (below).
+- Each step may set its own `model`; it is applied with `setModel` before the step's first turn. The permission mode is set once, when the session is created.
+- After a step's submission is accepted, only the rest of that turn is cancelled; the agent keeps running. A retried attempt of a step continues in the same session.
+- Steps that name one session run one at a time, in the order they reach it.
+- If a step finds the session broken (the turn failed, or a cancelled turn would not stop), the session is closed and the next attempt starts a new one under the same key. A step that ends without a submission leaves the session open.
+
+**The `workflow` tool.** The MCP server config of a persistent session is fixed when it is created, so its channel (a unix socket and token, created with the session) outlives the steps. Each step takes the channel when it starts and gives it back when it ends; the channel passes every `submit` and `update` to the step that holds it. A call with a requestId from another step is rejected with that step's pending requestId, and a call between steps is refused.
+
+**Per-step limits.** Environment variables of an agent process are fixed when it starts, so a shared session does not use `PI_WORKFLOWS_MAX_TOOL_CALLS`. The session's process gets `PI_WORKFLOWS_STEP_FILE`, the path of a JSON file in the channel's private folder. Before each step the executor rewrites it with `{ "attemptId", "allowedTools", "maxToolCalls" }` for that step (`maxToolCalls` only when the step sets it). On every tool call the `step-budget` mod reads the file and:
+
+- refuses any tool not in the step's `allowedTools` (an entry such as `Bash(git status:*)` allows `Bash`), without counting it;
+- counts calls per `attemptId`, so the count starts again for each step and each retry, and refuses calls past `maxToolCalls` with the same wording as a fresh session;
+- never refuses or counts `mcp__workflow__workflow` and `ToolSearch`;
+- refuses every other call if the file cannot be read.
+
+Fresh-session steps keep the environment variable and are unchanged.
+
+Not yet seen live: the mod reading the step file through `$.fs.read`, a second step's tool refusal, and a `claude` process surviving between steps. The example `skills/parallel-slices/examples/claude-shared-session/` is written for that run.

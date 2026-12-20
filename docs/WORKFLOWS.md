@@ -341,6 +341,11 @@ agent({
   the `workflow` tool is never refused or counted. A step with `maxToolCalls` and `remote` is
   refused: the variables reach only an agent process started on this machine. See
   [CLAUDE_HARNESS.md](CLAUDE_HARNESS.md).
+- **Sharing a Claude session: `session`.** `agent({ agent: "claude", session: "work", ... })`
+  puts every Claude step of the run that names `"work"` in one Claude Code session, so a later step
+  keeps what an earlier one learned. A step without `session` starts a fresh one. Each step keeps
+  its own `allowedTools`, `maxToolCalls` and `model`. `session` needs `agent: "claude"` and is
+  refused with `remote`. See [CLAUDE_HARNESS.md](CLAUDE_HARNESS.md#shared-sessions).
 - **Running the agent on another Mac: `remote`.** A `claude` step can run its agent on another
   machine over ssh while the run graph, human gates and the one `pi-workflows` server stay here:
 
