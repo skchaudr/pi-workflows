@@ -28,3 +28,5 @@ node dist/viewer/cli.js start skills/parallel-slices/examples/claude-shared-sess
 ```
 
 Delete `.piw-scratch/` afterwards.
+
+Run 1 (20261220T115321873Z-claude-shared-session-19bfd1d3): completed. scout and build shared one session (scout 6 counted calls of 8, build 1 Write of 2, so the count restarted per step); build wrote 4 corrections without reading; review, in a fresh session, passed all 4. The shared session was closed at run end. Not exercised: a refused out-of-list tool.
