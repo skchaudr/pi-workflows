@@ -6,31 +6,43 @@ import type {
   AgentStepSubmission,
   RemoteAgentTarget,
 } from "../workflows/types.js";
-import { AcpxStepExecutor, type AcpxStepExecutorOptions } from "./acpx-executor.js";
+import {
+  AcpxSessionPool,
+  AcpxStepExecutor,
+  type AcpxStepExecutorOptions,
+} from "./acpx-executor.js";
 
 /** Where a run keeps the acpx session records of its steps: inside the server's state, per run. */
 export function acpxRunStateDir(serverStateDirectory: string, runId: string): string {
   return path.join(serverStateDirectory, "acpx", runId);
 }
 
-/** Builds the executor for one step that names an agent. */
-export type AcpxExecutorFactory = (
+/**
+ * Builds the executor for one step that names an agent. `close`, when present, ends what outlives
+ * a step: the run's shared sessions.
+ */
+export type AcpxExecutorFactory = ((
   agent: string,
   model: string | undefined,
   remote?: RemoteAgentTarget,
-) => AgentStepExecutor;
+) => AgentStepExecutor) & { close?: () => Promise<void> };
 
 /** An acpx executor whose cwd, state folder and process registry come from the run. */
 export function acpxExecutorFactory(
   shared: Omit<AcpxStepExecutorOptions, "agent" | "model" | "remote">,
 ): AcpxExecutorFactory {
-  return (agent, model, remote) =>
+  // One pool for the run, so steps that name the same session reach the same Claude session.
+  const sessions = shared.sessions ?? new AcpxSessionPool();
+  const factory: AcpxExecutorFactory = (agent, model, remote) =>
     new AcpxStepExecutor({
       ...shared,
+      sessions,
       agent,
       ...(model === undefined ? {} : { model }),
       ...(remote === undefined ? {} : { remote }),
     });
+  factory.close = async () => await sessions.close();
+  return factory;
 }
 
 /**
@@ -78,10 +90,14 @@ export class AgentRoutingExecutor implements AgentStepExecutor {
     }
   }
 
-  /** Cancel running acpx steps and wait until each has torn its agent down. */
+  /**
+   * Cancel running acpx steps and wait until each has torn its agent down, then end the run's
+   * shared sessions.
+   */
   async close(): Promise<void> {
     this.shutdown.abort(new CancelledError("Workflow runner is shutting down"));
     await Promise.allSettled(this.running);
+    await this.acpx.close?.();
   }
 }
 

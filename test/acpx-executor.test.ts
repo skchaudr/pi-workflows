@@ -13,9 +13,11 @@ import type {
 } from "acpx/runtime";
 import { describe, expect, it, vi } from "vitest";
 import {
+  AcpxSessionPool,
   AcpxStepExecutor,
   MAX_TOOL_CALLS_ENV,
   STEP_BUDGET_MOD_DIR,
+  STEP_FILE_ENV,
   claudeAgentProcessEnv,
   type AcpxMcpServer,
   type AcpxRuntimeFactoryInput,
@@ -23,12 +25,13 @@ import {
   type AcpxStepRuntime,
 } from "../src/server/acpx-executor.js";
 import { SubmissionChannel } from "../src/server/acpx-submission-channel.js";
+import { AgentRoutingExecutor, acpxExecutorFactory } from "../src/server/agent-routing-executor.js";
 import { MAX_SUBMISSION_REMINDERS } from "../src/server/recovery.js";
 import type { StepActivityBody } from "../src/state/step-activity.js";
 import { CancelledError, isAbortLikeError } from "../src/workflows/errors.js";
 import { WorkflowSubmissionToolParameters } from "../src/workflows/tool-input.js";
 import type { AgentStepExecutor, AgentStepRequest } from "../src/workflows/types.js";
-import { makeTempDir } from "./helpers.js";
+import { makeTempDir, waitUntil } from "./helpers.js";
 
 type ToolAnswer = { text: string; isError: boolean };
 type Call = (args: unknown) => Promise<ToolAnswer>;
@@ -93,6 +96,10 @@ class FakeRuntime implements AcpxStepRuntime {
   /** The permission handler each turn was started with, in turn order. */
   readonly permissionHandlers: Array<AcpRuntimeTurnInput["onPermissionRequest"]> = [];
   shutdowns = 0;
+  /** `close` calls on a session: the handle's key and whether its record was discarded. */
+  readonly closes: Array<{ sessionKey: string; discard: boolean | undefined }> = [];
+  /** The handle each turn was started on, in turn order. */
+  readonly turnHandles: AcpRuntimeHandle[] = [];
   cancels = 0;
   /** Set once the fake delivered every `eventsAfterCancel` artifact, as acpx does after a cancel. */
   afterCancelEventsDrained = false;
@@ -128,6 +135,7 @@ class FakeRuntime implements AcpxStepRuntime {
   startTurn(input: AcpRuntimeTurnInput): AcpRuntimeTurn {
     const index = this.texts.push(input.text) - 1;
     this.permissionHandlers.push(input.onPermissionRequest);
+    this.turnHandles.push(input.handle);
     const turnEvents = this.options.events ?? [];
     const cancelEvents = this.options.eventsAfterCancel ?? [];
     let resolveCancel: () => void = () => undefined;
@@ -171,6 +179,16 @@ class FakeRuntime implements AcpxStepRuntime {
     const client = this.client;
     const ended = await this.behaviours[index]?.((args) => client.callTool(args));
     return ended ?? { status: "completed", stopReason: "end_turn" };
+  }
+
+  async close(input: {
+    handle: AcpRuntimeHandle;
+    discardPersistentState?: boolean;
+  }): Promise<void> {
+    this.closes.push({
+      sessionKey: input.handle.sessionKey,
+      discard: input.discardPersistentState,
+    });
   }
 
   async shutdown(): Promise<void> {
@@ -1203,5 +1221,294 @@ describe("claudeAgentProcessEnv", () => {
     expect(
       claudeAgentProcessEnv({ agent: "claude", agentArgv: ["ssh", "box", "claude"] }),
     ).toBeUndefined();
+  });
+});
+
+describe("shared Claude sessions", () => {
+  const stepRequest = (
+    nodeId: string,
+    session: NonNullable<AgentStepRequest["session"]>,
+    tools: string[],
+  ) => {
+    const requestId = `req-${nodeId}`;
+    const request = makeRequest({ session });
+    request.contract = {
+      ...request.contract,
+      requestId,
+      nodeId,
+      attemptId: `att-${nodeId}`,
+      allowedTools: tools,
+    };
+    return {
+      request,
+      requestId,
+      submit: (output: unknown) => ({ action: "submit", requestId, output }),
+    };
+  };
+  const session = { name: "work", allowedTools: ["Read", "Grep", "Edit"] };
+
+  async function sharedSetup(
+    behaviours: Behaviour[],
+    fake: ConstructorParameters<typeof FakeRuntime>[2] = {},
+  ) {
+    const sessions = new AcpxSessionPool();
+    const made = await setup(behaviours, { sessions, model: "sonnet" }, fake);
+    return { ...made, sessions };
+  }
+
+  it("runs two steps in one persistent session created with the union of their tools", async () => {
+    const scout = stepRequest("scout", session, ["Read", "Grep"]);
+    const build = stepRequest("build", session, ["Read", "Edit"]);
+    const { executor, factory, runtime, sessions } = await sharedSetup([
+      async (call) => void (await call(scout.submit({ found: 1 }))),
+      async (call) => void (await call(build.submit({ built: 1 }))),
+    ]);
+    const signal = new AbortController().signal;
+    const first = await executor.runAgentStep(scout.request, signal);
+    const second = await executor.runAgentStep(build.request, signal);
+    expect(first.output).toEqual({ found: 1 });
+    expect(second.output).toEqual({ built: 1 });
+
+    expect(factory).toHaveBeenCalledTimes(1);
+    expect(runtime().sessions).toHaveLength(1);
+    expect(runtime().sessions[0]).toMatchObject({
+      mode: "persistent",
+      sessionOptions: {
+        allowedTools: ["Read", "Grep", "Edit", "mcp__workflow__workflow"],
+      },
+    });
+    expect(runtime().sessions[0]!.sessionKey).toMatch(/^workflow-session-run-1-work-[0-9a-f]{8}$/);
+    // Same session for both turns; the step ending did not shut the agent down.
+    expect(runtime().turnHandles).toHaveLength(2);
+    expect(runtime().turnHandles[1]).toBe(runtime().turnHandles[0]);
+    expect(runtime().shutdowns).toBe(0);
+    // The model is set for every step; the mode only when the session is created.
+    expect(runtime().controls).toEqual(["mode:default", "model:sonnet", "model:sonnet"]);
+    // The rest of each turn was cancelled after its submission.
+    expect(runtime().cancels).toBe(2);
+    // Limits ride the step file, not the launch environment.
+    expect(factory.mock.calls[0]![0].stepFile).toBeDefined();
+    expect(factory.mock.calls[0]![0]).not.toHaveProperty("maxToolCalls");
+
+    await sessions.close();
+    expect(runtime().closes).toEqual([
+      { sessionKey: runtime().sessions[0]!.sessionKey, discard: true },
+    ]);
+    expect(runtime().shutdowns).toBe(1);
+  });
+
+  it("writes the step's own tools and budget to the step file before each step", async () => {
+    const scout = stepRequest("scout", session, ["Read", "Grep"]);
+    scout.request.contract.maxToolCalls = 3;
+    const build = stepRequest("build", session, ["Read", "Edit"]);
+    const seen: unknown[] = [];
+    let stepFile = "";
+    const readFile = async (call: Call, submitArgs: unknown) => {
+      seen.push(JSON.parse(await fs.promises.readFile(stepFile, "utf8")));
+      await call(submitArgs);
+    };
+    const { executor, factory, sessions } = await sharedSetup([
+      async (call) => {
+        stepFile = factory.mock.calls[0]![0].stepFile!;
+        await readFile(call, scout.submit({ ok: 1 }));
+      },
+      async (call) => await readFile(call, build.submit({ ok: 2 })),
+    ]);
+    const signal = new AbortController().signal;
+    await executor.runAgentStep(scout.request, signal);
+    await executor.runAgentStep(build.request, signal);
+    expect(seen).toEqual([
+      {
+        attemptId: "att-scout",
+        allowedTools: ["Read", "Grep"],
+        maxToolCalls: 3,
+      },
+      { attemptId: "att-build", allowedTools: ["Read", "Edit"] },
+    ]);
+    await sessions.close();
+  });
+
+  it("gives the agent process the mod and the step file, not a fixed budget", async () => {
+    const { factory, executor, sessions } = await sharedSetup([
+      async (call) => void (await call(stepRequest("a", session, []).submit({}))),
+    ]);
+    const only = stepRequest("a", session, ["Read"]);
+    only.request.contract.maxToolCalls = 9;
+    await executor.runAgentStep(only.request, new AbortController().signal);
+    const input = factory.mock.calls[0]![0];
+    expect(claudeAgentProcessEnv(input)).toEqual({
+      CLAUDE_CODE_PLUGIN_DIRS: STEP_BUDGET_MOD_DIR,
+      [STEP_FILE_ENV]: input.stepFile,
+    });
+    await sessions.close();
+  });
+
+  it("routes the workflow tool to the step that holds the session, and refuses calls between steps", async () => {
+    const scout = stepRequest("scout", session, ["Read"]);
+    const build = stepRequest("build", session, ["Read"]);
+    const answers: ToolAnswer[] = [];
+    const { executor, sessions } = await sharedSetup([
+      async (call) => void (await call(scout.submit({ ok: 1 }))),
+      async (call) => {
+        // A late call for the finished step reaches the current one and is refused by its id.
+        answers.push(await call(scout.submit({ late: true })));
+        await call(build.submit({ ok: 2 }));
+      },
+    ]);
+    const signal = new AbortController().signal;
+    await executor.runAgentStep(scout.request, signal);
+    await executor.runAgentStep(build.request, signal);
+    expect(answers[0]).toMatchObject({ isError: true });
+    expect(answers[0]!.text).toContain('requestId "req-scout" does not belong to this step');
+    await sessions.close();
+  });
+
+  it("keeps a fresh session for a step without session, even beside shared steps", async () => {
+    const shared = stepRequest("scout", session, ["Read"]);
+    const fresh = makeRequest();
+    const { executor, factory, runtime, sessions } = await sharedSetup([
+      async (call) => void (await call(shared.submit({ ok: 1 }))),
+      async (call) => void (await call(submit({ answer: 4 }))),
+    ]);
+    const signal = new AbortController().signal;
+    await executor.runAgentStep(shared.request, signal);
+    await executor.runAgentStep(fresh, signal);
+    expect(factory).toHaveBeenCalledTimes(2);
+    expect(runtime().sessions[0]).toMatchObject({
+      mode: "oneshot",
+      sessionKey: "workflow-step-att-1",
+    });
+    expect(factory.mock.calls[1]![0]).not.toHaveProperty("stepFile");
+    expect(runtime().shutdowns).toBe(1);
+    await sessions.close();
+  });
+
+  it("continues a retried attempt in the same session", async () => {
+    const scout = stepRequest("scout", session, ["Read"]);
+    const retry = stepRequest("scout", session, ["Read"]);
+    retry.request.contract.attemptId = "att-scout-2";
+    const { executor, factory, runtime, sessions } = await sharedSetup([
+      async (call) => void (await call(scout.submit({ ok: 1 }))),
+      async (call) => void (await call(retry.submit({ ok: 2 }))),
+    ]);
+    const signal = new AbortController().signal;
+    await executor.runAgentStep(scout.request, signal);
+    await executor.runAgentStep(retry.request, signal);
+    expect(factory).toHaveBeenCalledTimes(1);
+    expect(runtime().turnHandles[1]).toBe(runtime().turnHandles[0]);
+    await sessions.close();
+  });
+
+  it("runs steps that name one session one at a time", async () => {
+    const scout = stepRequest("scout", session, ["Read"]);
+    const build = stepRequest("build", session, ["Read"]);
+    let releaseFirst: () => void = () => undefined;
+    const firstMayEnd = new Promise<void>((resolve) => (releaseFirst = resolve));
+    const { executor, runtime, sessions } = await sharedSetup([
+      async (call) => {
+        await firstMayEnd;
+        await call(scout.submit({ ok: 1 }));
+      },
+      async (call) => void (await call(build.submit({ ok: 2 }))),
+    ]);
+    const signal = new AbortController().signal;
+    const first = executor.runAgentStep(scout.request, signal);
+    const second = executor.runAgentStep(build.request, signal);
+    await waitUntil(() => runtime?.() !== undefined && runtime().texts.length === 1);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(runtime().texts).toHaveLength(1);
+    releaseFirst();
+    await Promise.all([first, second]);
+    expect(runtime().texts).toHaveLength(2);
+    await sessions.close();
+  });
+
+  it("closes a session whose turn failed, so the next attempt starts a new one under the same key", async () => {
+    const dir = await makeTempDir("acpx-shared-broken");
+    const sessions = new AcpxSessionPool();
+    const runtimes: FakeRuntime[] = [];
+    const scout = stepRequest("scout", session, ["Read"]);
+    const retry = stepRequest("scout", session, ["Read"]);
+    retry.request.contract.attemptId = "att-scout-2";
+    const executor = new AcpxStepExecutor({
+      cwd: dir,
+      agent: "claude",
+      stateDir: path.join(dir, "state"),
+      sessions,
+      runtimeFactory: (input) => {
+        const runtime = new FakeRuntime(
+          input,
+          [async (call) => void (await call(retry.submit({ ok: 2 })))],
+          runtimes.length === 0 ? { failTurn: "agent died" } : {},
+        );
+        runtimes.push(runtime);
+        return runtime;
+      },
+    });
+    const signal = new AbortController().signal;
+    await expect(executor.runAgentStep(scout.request, signal)).rejects.toThrow("agent died");
+    expect(runtimes[0]!.shutdowns).toBe(1);
+    const second = await executor.runAgentStep(retry.request, signal);
+    expect(second.output).toEqual({ ok: 2 });
+    expect(runtimes).toHaveLength(2);
+    expect(runtimes[1]!.sessions[0]!.sessionKey).toBe(runtimes[0]!.sessions[0]!.sessionKey);
+    await sessions.close();
+    expect(runtimes[1]!.shutdowns).toBe(1);
+  });
+
+  it("keeps the session when a step ends without a submission", async () => {
+    const scout = stepRequest("scout", session, ["Read"]);
+    const { executor, runtime, sessions } = await sharedSetup(
+      Array.from({ length: MAX_SUBMISSION_REMINDERS + 1 }, () => async () => undefined),
+    );
+    await expect(
+      executor.runAgentStep(scout.request, new AbortController().signal),
+    ).rejects.toThrow(/ended without a submission/);
+    expect(runtime().shutdowns).toBe(0);
+    await sessions.close();
+    expect(runtime().shutdowns).toBe(1);
+  });
+
+  it("refuses a session step on a remote or non-claude executor, or without a pool, starting nothing", async () => {
+    const scout = stepRequest("scout", session, ["Read"]);
+    const noPool = await setup([]);
+    await expect(
+      noPool.executor.runAgentStep(scout.request, new AbortController().signal),
+    ).rejects.toThrow(/no run-scoped session pool/);
+    const remote = await setup([], {
+      sessions: new AcpxSessionPool(),
+      remote: { host: "box", cwd: "/work" },
+    });
+    await expect(
+      remote.executor.runAgentStep(scout.request, new AbortController().signal),
+    ).rejects.toThrow(/works only with a local "claude" agent/);
+    expect(noPool.factory).not.toHaveBeenCalled();
+    expect(remote.factory).not.toHaveBeenCalled();
+  });
+
+  it("ends the run's shared sessions when the routing executor closes", async () => {
+    const dir = await makeTempDir("acpx-shared-routing");
+    const runtimes: FakeRuntime[] = [];
+    const scout = stepRequest("scout", session, ["Read"]);
+    const routing = new AgentRoutingExecutor(
+      { runAgentStep: async () => ({ output: {} }) },
+      acpxExecutorFactory({
+        cwd: dir,
+        stateDir: path.join(dir, "state"),
+        runtimeFactory: (input) => {
+          const runtime = new FakeRuntime(input, [
+            async (call) => void (await call(scout.submit({ ok: 1 }))),
+          ]);
+          runtimes.push(runtime);
+          return runtime;
+        },
+      }),
+    );
+    scout.request.agent = "claude";
+    await routing.runAgentStep(scout.request, new AbortController().signal);
+    expect(runtimes[0]!.shutdowns).toBe(0);
+    await routing.close();
+    expect(runtimes[0]!.shutdowns).toBe(1);
+    expect(runtimes[0]!.closes).toHaveLength(1);
   });
 });

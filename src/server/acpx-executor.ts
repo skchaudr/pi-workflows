@@ -33,6 +33,7 @@ import {
   SubmissionChannel,
   type ChannelAnswer,
   type ChannelCall,
+  type ChannelHandler,
 } from "./acpx-submission-channel.js";
 import { AgyStepGate } from "./agy-step-gate.js";
 import { MAX_SUBMISSION_REMINDERS } from "./recovery.js";
@@ -50,6 +51,8 @@ export const STEP_BUDGET_MOD_DIR = fileURLToPath(
 );
 /** The variable the `step-budget` mod reads its budget from. */
 export const MAX_TOOL_CALLS_ENV = "PI_WORKFLOWS_MAX_TOOL_CALLS";
+/** The variable the `step-budget` mod reads a shared session's current step limits file from. */
+export const STEP_FILE_ENV = "PI_WORKFLOWS_STEP_FILE";
 
 function scriptPath(name: string): string | undefined {
   return [`./${name}.js`, `./${name}.ts`]
@@ -77,6 +80,12 @@ export type AcpxRuntimeFactoryInput = {
   agentArgv?: string[];
   /** A local Claude step's tool-call budget, enforced by the `step-budget` mod (`claudeAgentProcessEnv`). */
   maxToolCalls?: number;
+  /**
+   * A shared Claude session's step file. The executor rewrites it before each step with that step's
+   * attempt, tools and budget; the `step-budget` mod reads it on every call, so the limits can
+   * change while the agent process, whose environment is fixed at launch, keeps running.
+   */
+  stepFile?: string;
 };
 
 /** The part of acpx's runtime a step uses; tests inject a fake. */
@@ -85,6 +94,12 @@ export interface AcpxStepRuntime {
   setModel(input: { handle: AcpRuntimeHandle; model: string }): Promise<void>;
   setMode(input: { handle: AcpRuntimeHandle; mode: string }): Promise<void>;
   startTurn(input: AcpRuntimeTurnInput): AcpRuntimeTurn;
+  /** Ends a session and, with `discardPersistentState`, forgets its record. Persistent sessions only. */
+  close?(input: {
+    handle: AcpRuntimeHandle;
+    reason: string;
+    discardPersistentState?: boolean;
+  }): Promise<void>;
   shutdown(): Promise<void>;
 }
 
@@ -115,16 +130,22 @@ export type AcpxStepExecutorOptions = {
   remote?: RemoteAgentTarget;
   /** Removes the step's forwarded socket on the remote machine. Tests replace the ssh call. */
   remoteCleanup?: (remote: RemoteAgentTarget, socketPath: string) => Promise<void>;
+  /**
+   * The run's shared Claude sessions. A step that names a `session` runs in its pool; every
+   * executor of one run is given the same pool, which the run closes when it ends.
+   */
+  sessions?: AcpxSessionPool;
 };
 
 /**
  * What a local Claude step's agent process gets on top of what it inherits: the `step-budget` mod
  * (Claude Code loads mods from `CLAUDE_CODE_PLUGIN_DIRS`) and, when the step has one, its budget.
  * The mod refuses calls past the budget before they run and does nothing without the variable. A
- * step on another agent, or whose agent runs elsewhere (`agentArgv`), gets none.
+ * shared session passes `stepFile` instead: the limits of whichever step is running, which change
+ * between steps. A step on another agent, or whose agent runs elsewhere (`agentArgv`), gets none.
  */
 export function claudeAgentProcessEnv(
-  input: Pick<AcpxRuntimeFactoryInput, "agent" | "agentArgv" | "maxToolCalls">,
+  input: Pick<AcpxRuntimeFactoryInput, "agent" | "agentArgv" | "maxToolCalls" | "stepFile">,
 ): Record<string, string> | undefined {
   if (input.agent !== "claude" || input.agentArgv !== undefined) return undefined;
   return {
@@ -132,6 +153,7 @@ export function claudeAgentProcessEnv(
     ...(input.maxToolCalls === undefined
       ? {}
       : { [MAX_TOOL_CALLS_ENV]: String(input.maxToolCalls) }),
+    ...(input.stepFile === undefined ? {} : { [STEP_FILE_ENV]: input.stepFile }),
   };
 }
 
@@ -199,16 +221,17 @@ async function writeAgySettings(): Promise<void> {
 }
 
 /**
- * Runs agent steps through acpx, so a step can run on another agent such as Claude. One
- * oneshot session serves one step attempt. The model hands its result in through an MCP tool named
+ * Runs agent steps through acpx, so a step can run on another agent such as Claude. A step gets
+ * a oneshot session of its own, unless it names a `session`: Claude steps of one run that name the
+ * same session share one persistent session (`AcpxSessionPool`), which the run closes. The model hands its result in through an MCP tool named
  * `workflow` with the same input as the Pi `workflow` tool (`submit` and `update`); the tool
  * forwards each call over a private channel to this executor, which validates through
  * `request.accept` and answers the model. A rejected submission comes back to the model as the tool
  * result, so it corrects and submits again.
  *
- * Like the Pi executor, a step resolves as soon as its submission is accepted. Unlike Pi, the
+ * Like the Pi executor, a step resolves as soon as its submission is accepted. Unlike Pi, a fresh
  * session belongs to the step, so the rest of the turn is cancelled and the agent is shut down
- * before the step resolves.
+ * before the step resolves; a shared session only has the rest of the turn cancelled.
  *
  * Every step states its harness: the session gets the step's `allowedTools` plus the workflow
  * tool, the agent is put in an explicit permission mode, and acpx denies every other permission
@@ -242,6 +265,19 @@ export class AcpxStepExecutor implements AgentStepExecutor {
       );
     }
     const harness = HARNESS[agent];
+    const { session } = request;
+    if (session !== undefined) {
+      if (agent !== "claude" || this.options.remote !== undefined) {
+        throw new Error(
+          `Workflow step ${JSON.stringify(nodeId)} sets session ${JSON.stringify(session.name)}, which works only with a local "claude" agent`,
+        );
+      }
+      if (this.options.sessions === undefined) {
+        throw new Error(
+          `Workflow step ${JSON.stringify(nodeId)} sets session ${JSON.stringify(session.name)}, but this executor has no run-scoped session pool`,
+        );
+      }
+    }
     const { maxToolCalls } = request.contract;
     if (harness.decidesEachCall && maxToolCalls === undefined) {
       throw new Error(
@@ -257,7 +293,8 @@ export class AcpxStepExecutor implements AgentStepExecutor {
         `Workflow step ${JSON.stringify(nodeId)} sets maxToolCalls with remote: the budget reaches Claude through the local agent process's environment, which a remote agent does not get`,
       );
     }
-    const tools = [...allowedTools, harness.workflowTool];
+    // A shared session is created once, for every step that names it, so it gets all their tools.
+    const tools = [...(session?.allowedTools ?? allowedTools), harness.workflowTool];
     const calls =
       maxToolCalls === undefined || !harness.decidesEachCall
         ? undefined
@@ -267,25 +304,290 @@ export class AcpxStepExecutor implements AgentStepExecutor {
       tools,
       calls,
       // A Claude step's budget is enforced inside its own session, by the step-budget mod.
-      modBudget: harness.decidesEachCall ? undefined : maxToolCalls,
+      // A shared session's steps pass theirs through the step file instead.
+      modBudget: harness.decidesEachCall || session !== undefined ? undefined : maxToolCalls,
     }).run();
   }
 }
 
+const NO_STEP: ChannelAnswer = {
+  ok: false,
+  text: "No workflow step is running in this session right now, so the workflow tool has nothing to answer. Do not call it.",
+};
+
+/** What a session is started with; the rest comes from the step's request and the executor options. */
+type HostStart = {
+  scriptPath: string;
+  sessionKey: string;
+  /** Names the remote socket of a step that runs on another machine. */
+  remoteTag: string;
+  harness: { mode: string; tools: string[]; withAllowedTools: boolean; modBudget?: number };
+  /** Called between launching the agent and opening its session, where an aborted step stops. */
+  assertOpen: () => void;
+};
+
+/**
+ * One agent session and everything that goes with it: the private channel the `workflow` tool
+ * reaches the executor through, the acpx runtime and session, and the agent processes. A step on a
+ * fresh session owns one and closes it when the step resolves. A shared session's host lives in an
+ * `AcpxSessionPool` for the whole run: its channel and MCP server config are fixed when the
+ * session is created, so the channel hands each call to `stepHandler`, which is whichever step
+ * holds the session at that moment.
+ */
+export class AcpxSessionHost {
+  readonly agentPids = new Set<number>();
+  /** The step running in this session now; a call that arrives with none is refused. */
+  stepHandler: ChannelHandler | undefined;
+  /** Told when the process registry fails; the step running now fails with it. */
+  onRegistryFailure: (error: unknown) => void = () => undefined;
+  runtime: AcpxStepRuntime | undefined;
+  handle: AcpRuntimeHandle | undefined;
+  private registrations: Promise<unknown> = Promise.resolve();
+  private remoteSocketPath: string | undefined;
+  private tail: Promise<void> = Promise.resolve();
+  private closing: Promise<void> | undefined;
+  private readonly graceMs: number;
+
+  private constructor(
+    private readonly options: AcpxStepExecutorOptions,
+    readonly channel: SubmissionChannel,
+    private readonly persistent: boolean,
+  ) {
+    this.graceMs = options.abortGraceMs ?? DEFAULT_ABORT_GRACE_MS;
+  }
+
+  static async open(
+    options: AcpxStepExecutorOptions,
+    persistent: boolean,
+  ): Promise<AcpxSessionHost> {
+    let host: AcpxSessionHost | undefined;
+    const channel = await SubmissionChannel.open(
+      async (call) => (await host?.stepHandler?.(call)) ?? NO_STEP,
+    );
+    host = new AcpxSessionHost(options, channel, persistent);
+    return host;
+  }
+
+  get closed(): boolean {
+    return this.closing !== undefined;
+  }
+
+  /** Where the `step-budget` mod reads the current step's limits: in the channel's private folder. */
+  get stepFile(): string {
+    return path.join(path.dirname(this.channel.socketPath), "step.json");
+  }
+
+  /** Write the limits of the step about to run, whole, so the mod never reads half a file. */
+  async writeStepFile(limits: {
+    attemptId: string;
+    allowedTools: string[];
+    maxToolCalls?: number;
+  }): Promise<void> {
+    const next = `${this.stepFile}.next`;
+    await fs.promises.writeFile(next, JSON.stringify(limits), { mode: 0o600 });
+    await fs.promises.rename(next, this.stepFile);
+  }
+
+  /** Wait for the session to be free and hold it; a shared session runs one step's turns at a time. */
+  async lock(signal: AbortSignal): Promise<() => void> {
+    const previous = this.tail;
+    let release: () => void = () => undefined;
+    const mine = new Promise<void>((resolve) => (release = resolve));
+    this.tail = previous.then(() => mine);
+    try {
+      await untilOrAbort(previous, signal);
+    } catch (error) {
+      release();
+      throw error;
+    }
+    return release;
+  }
+
+  /** The session once started; a step reaches it only after `start`. */
+  live(): { runtime: AcpxStepRuntime; handle: AcpRuntimeHandle } {
+    if (this.runtime === undefined || this.handle === undefined) {
+      throw new Error("The acpx session has not started");
+    }
+    return { runtime: this.runtime, handle: this.handle };
+  }
+
+  /** Launch the agent and open its session, in the given harness: tools, mode and the MCP `workflow` tool. */
+  async start(input: HostStart): Promise<void> {
+    const { options } = this;
+    const { remote } = options;
+    this.remoteSocketPath = remote === undefined ? undefined : remoteSocketPathFor(input.remoteTag);
+    const remoteSocketPath = this.remoteSocketPath;
+    const remoteLaunch =
+      remote === undefined || remoteSocketPath === undefined
+        ? undefined
+        : remoteAgentLaunch(remote, remoteSocketPath, this.channel.socketPath, input.scriptPath);
+    const env = this.channel.env(WorkflowSubmissionToolParameters);
+    const factory = options.runtimeFactory ?? createAcpxRuntime;
+    const runtime = await factory({
+      agent: options.agent,
+      cwd: options.cwd,
+      stateDir: options.stateDir,
+      ...(remoteLaunch === undefined ? {} : { agentArgv: remoteLaunch.agentArgv }),
+      ...(input.harness.modBudget === undefined ? {} : { maxToolCalls: input.harness.modBudget }),
+      ...(this.persistent ? { stepFile: this.stepFile } : {}),
+      mcpServers: [
+        {
+          name: "workflow",
+          command: remoteLaunch?.mcpCommand ?? process.execPath,
+          args: remoteLaunch?.mcpArgs ?? [input.scriptPath],
+          env: Object.entries(
+            remoteSocketPath === undefined
+              ? env
+              : { ...env, PI_WORKFLOWS_ACPX_SOCKET: remoteSocketPath },
+          ).map(([name, value]) => ({ name, value })),
+        },
+      ],
+      processLifecycle: {
+        onSpawned: (started) => {
+          this.agentPids.add(started.pid);
+          this.tellRegistry("register", started.pid);
+        },
+        onExit: (exit) => {
+          this.agentPids.delete(exit.pid);
+          this.tellRegistry("unregister", exit.pid);
+        },
+      },
+    });
+    this.runtime = runtime;
+    input.assertOpen();
+    const handle = await runtime.ensureSession({
+      sessionKey: input.sessionKey,
+      agent: options.agent,
+      mode: this.persistent ? "persistent" : "oneshot",
+      cwd: options.cwd,
+      // An agent that asks about each call gets no session allowlist: the gate answers instead.
+      ...(input.harness.withAllowedTools
+        ? { sessionOptions: { allowedTools: input.harness.tools } }
+        : {}),
+    });
+    this.handle = handle;
+    await runtime.setMode({ handle, mode: input.harness.mode });
+  }
+
+  /** Registry calls run one after another; a failed one fails the step, as it does for the Pi executor. */
+  private tellRegistry(operation: "register" | "unregister", pid: number): void {
+    const registry = this.options.registry;
+    if (registry === undefined) return;
+    this.registrations = this.registrations
+      .then(() => registry[operation](pid))
+      .catch((error: unknown) => {
+        if (operation === "unregister") return;
+        this.onRegistryFailure(error);
+      });
+  }
+
+  /** End the session: runtime shut down, no agent process left, remote socket and channel dropped. */
+  close(): Promise<void> {
+    this.closing ??= this.end();
+    return this.closing;
+  }
+
+  private async end(): Promise<void> {
+    try {
+      const { runtime, handle } = this;
+      if (runtime !== undefined) {
+        if (this.persistent && handle !== undefined && runtime.close !== undefined) {
+          await settleWithin(
+            runtime.close({ handle, reason: "workflow run ended", discardPersistentState: true }),
+            this.graceMs,
+          );
+        }
+        await settleWithin(runtime.shutdown(), this.graceMs);
+      }
+      await this.reapAgents();
+      await this.registrations;
+    } finally {
+      await this.cleanRemoteSocket();
+      await this.channel.close();
+    }
+  }
+
+  /** Best effort: ssh normally removes the forwarded socket when it exits, so this only mops up. */
+  private async cleanRemoteSocket(): Promise<void> {
+    const { remote } = this.options;
+    if (remote === undefined || this.remoteSocketPath === undefined) return;
+    const clean = this.options.remoteCleanup ?? removeRemoteSocket;
+    await settleWithin(clean(remote, this.remoteSocketPath), REMOTE_CLEANUP_MS);
+  }
+
+  private async reapAgents(): Promise<void> {
+    const deadline = Date.now() + this.graceMs;
+    while (this.agentPids.size > 0 && Date.now() < deadline) await sleep(25);
+    for (const pid of this.agentPids) {
+      killQuietly(pid);
+      this.tellRegistry("unregister", pid);
+    }
+    this.agentPids.clear();
+  }
+}
+
+/**
+ * The shared Claude sessions of one run, by name. A step that names a session gets the open one or
+ * creates it; the session stays open between steps and closes when the run ends or a step finds it
+ * broken (its agent died, or a cancelled turn would not stop), so the next attempt starts a new one
+ * under the same key.
+ */
+export class AcpxSessionPool {
+  private readonly hosts = new Map<string, Promise<AcpxSessionHost>>();
+  private ended = false;
+
+  async acquire(key: string, open: () => Promise<AcpxSessionHost>): Promise<AcpxSessionHost> {
+    if (this.ended) throw new CancelledError("Workflow run is ending");
+    let entry = this.hosts.get(key);
+    if (entry === undefined) {
+      const opening = open();
+      entry = opening;
+      this.hosts.set(key, opening);
+      opening.catch(() => {
+        if (this.hosts.get(key) === opening) this.hosts.delete(key);
+      });
+    }
+    return await entry;
+  }
+
+  /** Close a session its step found broken. The step still holds it, so no other step is using it. */
+  async discard(key: string, host: AcpxSessionHost): Promise<void> {
+    const entry = this.hosts.get(key);
+    if (entry !== undefined && (await entry) === host) this.hosts.delete(key);
+    await host.close();
+  }
+
+  /** End every session: the run is over. */
+  async close(): Promise<void> {
+    this.ended = true;
+    const entries = [...this.hosts.values()];
+    this.hosts.clear();
+    await Promise.allSettled(entries.map(async (entry) => await (await entry).close()));
+  }
+}
+
+/** acpx names sessions by key; a run's session name may hold anything, so keep the key plain. */
+function sharedSessionKey(runId: string, name: string): string {
+  const plain = name.replaceAll(/[^A-Za-z0-9_-]/g, "_").slice(0, 32);
+  const digest = crypto.createHash("sha256").update(name).digest("hex").slice(0, 8);
+  return `workflow-session-${runId}-${plain}-${digest}`;
+}
+
 class AcpxStep {
   private readonly graceMs: number;
-  private readonly agentPids = new Set<number>();
   private removeHook: (() => Promise<void>) | undefined;
-  private registrations: Promise<unknown> = Promise.resolve();
   private accepted: { value: unknown } | undefined;
   private failure: unknown;
   private settle: () => void = () => undefined;
   private readonly settled = new Promise<void>((resolve) => (this.settle = resolve));
-  private runtime: AcpxStepRuntime | undefined;
-  private remoteSocketPath: string | undefined;
   private turn: AcpRuntimeTurn | undefined;
+  private turnFinished = true;
   private turnCount = 0;
   private closed = false;
+  /** The step ended without a submission after its reminders; the session itself is fine. */
+  private unsubmitted = false;
+  /** The step failed in a way that may have left its shared session unusable. */
+  private broken = false;
 
   constructor(
     private readonly options: AcpxStepExecutorOptions,
@@ -310,25 +612,52 @@ class AcpxStep {
         "The pi-workflows acpx remote relay script is missing from this installation",
       );
     }
-    const channel = await SubmissionChannel.open((call) => this.handleCall(call));
-    this.remoteSocketPath =
-      this.options.remote === undefined ? undefined : remoteSocketPathFor(this.request);
+    const { host, release } = await this.acquireHost();
+    host.stepHandler = async (call) => await this.handleCall(call);
+    host.onRegistryFailure = (error) => {
+      this.failure ??= error;
+      this.settle();
+    };
     const abort = this.watchAbort();
     try {
-      const driving = this.drive(MCP_SCRIPT_PATH, channel);
+      const driving = this.drive(MCP_SCRIPT_PATH, host);
       // If the abort wins the race, the cancelled drive settles later with nobody listening.
       driving.catch(() => undefined);
       return await Promise.race([driving, abort.promise]);
+    } catch (error) {
+      this.broken = !this.signal.aborted && !this.unsubmitted;
+      throw error;
     } finally {
       abort.stop();
-      await this.teardown(channel);
+      await this.teardown(host, release);
     }
   }
 
-  private async drive(
-    scriptPath: string,
-    channel: SubmissionChannel,
-  ): Promise<AgentStepSubmission> {
+  /** The session the step runs in: a new one of its own, or the run's shared one, held until the step ends. */
+  private async acquireHost(): Promise<{
+    host: AcpxSessionHost;
+    release: (() => void) | undefined;
+  }> {
+    const pool = this.options.sessions;
+    const key = this.sharedKey();
+    if (pool === undefined || key === undefined) {
+      return { host: await AcpxSessionHost.open(this.options, false), release: undefined };
+    }
+    for (;;) {
+      const host = await pool.acquire(key, () => AcpxSessionHost.open(this.options, true));
+      const release = await host.lock(this.signal);
+      // A step before this one found the session broken and closed it: take the new one.
+      if (!host.closed) return { host, release };
+      release();
+    }
+  }
+
+  private sharedKey(): string | undefined {
+    const { session, contract } = this.request;
+    return session === undefined ? undefined : sharedSessionKey(contract.runId, session.name);
+  }
+
+  private async drive(scriptPath: string, host: AcpxSessionHost): Promise<AgentStepSubmission> {
     if (this.harness.calls !== undefined) {
       if (AGY_HOOK_SCRIPT_PATH === undefined) {
         throw new Error("The pi-workflows agy hook script is missing from this installation");
@@ -336,22 +665,37 @@ class AcpxStep {
       this.removeHook = await installAgyHook(this.options.cwd, [
         process.execPath,
         AGY_HOOK_SCRIPT_PATH,
-        channel.socketPath,
+        host.channel.socketPath,
       ]);
     }
-    const runtime = await this.openRuntime(scriptPath, channel);
+    const { contract } = this.request;
+    const sessionKey = this.sharedKey();
+    if (sessionKey !== undefined) {
+      // The agent process keeps the environment it started with; this file is how the step's own
+      // tools and budget reach the mod, before the step's first turn.
+      await host.writeStepFile({
+        attemptId: contract.attemptId,
+        allowedTools: contract.allowedTools ?? [],
+        ...(contract.maxToolCalls === undefined ? {} : { maxToolCalls: contract.maxToolCalls }),
+      });
+    }
+    if (host.runtime === undefined) {
+      await host.start({
+        scriptPath,
+        sessionKey: sessionKey ?? `workflow-step-${contract.attemptId}`,
+        remoteTag: contract.attemptId,
+        harness: {
+          mode: this.harness.mode,
+          tools: this.harness.tools,
+          // An agent that asks about each call gets no session allowlist: the gate answers instead.
+          withAllowedTools: this.harness.calls === undefined,
+          ...(this.harness.modBudget === undefined ? {} : { modBudget: this.harness.modBudget }),
+        },
+        assertOpen: () => this.assertOpen(),
+      });
+    }
     this.assertOpen();
-    const handle = await runtime.ensureSession({
-      sessionKey: `workflow-step-${this.request.contract.attemptId}`,
-      agent: this.options.agent,
-      mode: "oneshot",
-      cwd: this.options.cwd,
-      // An agent that asks about each call gets no session allowlist: the gate answers instead.
-      ...(this.harness.calls === undefined
-        ? { sessionOptions: { allowedTools: this.harness.tools } }
-        : {}),
-    });
-    await runtime.setMode({ handle, mode: this.harness.mode });
+    const { runtime, handle } = host.live();
     if (this.options.model !== undefined) {
       await runtime.setModel({ handle, model: this.options.model });
     }
@@ -360,67 +704,12 @@ class AcpxStep {
       this.assertOpen();
       const submitted = await this.runTurn(runtime, handle, text);
       if (submitted !== undefined) return { output: submitted.value };
-      if (reminders >= MAX_SUBMISSION_REMINDERS) throw this.missingSubmission();
+      if (reminders >= MAX_SUBMISSION_REMINDERS) {
+        this.unsubmitted = true;
+        throw this.missingSubmission();
+      }
       text = reminderPrompt(this.request);
     }
-  }
-
-  private async openRuntime(
-    scriptPath: string,
-    channel: SubmissionChannel,
-  ): Promise<AcpxStepRuntime> {
-    const factory = this.options.runtimeFactory ?? createAcpxRuntime;
-    const remote = this.options.remote;
-    const remoteSocketPath = this.remoteSocketPath;
-    const remoteLaunch =
-      remote === undefined || remoteSocketPath === undefined
-        ? undefined
-        : remoteAgentLaunch(remote, remoteSocketPath, channel.socketPath, scriptPath);
-    const env = channel.env(WorkflowSubmissionToolParameters);
-    const runtime = await factory({
-      agent: this.options.agent,
-      cwd: this.options.cwd,
-      stateDir: this.options.stateDir,
-      ...(remoteLaunch === undefined ? {} : { agentArgv: remoteLaunch.agentArgv }),
-      ...(this.harness.modBudget === undefined ? {} : { maxToolCalls: this.harness.modBudget }),
-      mcpServers: [
-        {
-          name: "workflow",
-          command: remoteLaunch?.mcpCommand ?? process.execPath,
-          args: remoteLaunch?.mcpArgs ?? [scriptPath],
-          env: Object.entries(
-            remoteSocketPath === undefined
-              ? env
-              : { ...env, PI_WORKFLOWS_ACPX_SOCKET: remoteSocketPath },
-          ).map(([name, value]) => ({ name, value })),
-        },
-      ],
-      processLifecycle: {
-        onSpawned: (started) => {
-          this.agentPids.add(started.pid);
-          this.tellRegistry("register", started.pid);
-        },
-        onExit: (exit) => {
-          this.agentPids.delete(exit.pid);
-          this.tellRegistry("unregister", exit.pid);
-        },
-      },
-    });
-    this.runtime = runtime;
-    return runtime;
-  }
-
-  /** Registry calls run one after another; a failed one fails the step, as it does for the Pi executor. */
-  private tellRegistry(operation: "register" | "unregister", pid: number): void {
-    const registry = this.options.registry;
-    if (registry === undefined) return;
-    this.registrations = this.registrations
-      .then(() => registry[operation](pid))
-      .catch((error: unknown) => {
-        if (operation === "unregister") return;
-        this.failure ??= error;
-        this.settle();
-      });
   }
 
   /** Run one turn; resolves with the accepted submission, or undefined when the turn ended without one. */
@@ -437,8 +726,12 @@ class AcpxStep {
       ...(this.harness.calls === undefined ? {} : { onPermissionRequest: this.decideCall }),
     });
     this.turn = turn;
+    this.turnFinished = false;
     const finished = finishTurn(turn, this.request.onActivity, () => this.reportingLive());
-    finished.catch(() => undefined);
+    finished.then(
+      () => (this.turnFinished = true),
+      () => (this.turnFinished = true),
+    );
     const outcome = await Promise.race([finished, this.settled]);
     if (this.failure !== undefined) throw this.failure;
     if (this.accepted !== undefined) {
@@ -600,10 +893,11 @@ class AcpxStep {
     return { promise, stop: () => this.signal.removeEventListener("abort", onAbort) };
   }
 
-  private async cancelTurn(reason: string): Promise<void> {
+  /** Cancel the turn and wait for it to end; false when it would not end within the grace period. */
+  private async cancelTurn(reason: string): Promise<boolean> {
     const turn = this.turn;
-    if (turn === undefined) return;
-    await settleWithin(
+    if (turn === undefined) return true;
+    return await settleWithin(
       turn.cancel({ reason }).then(() => turn.result),
       this.graceMs,
     );
@@ -613,36 +907,31 @@ class AcpxStep {
     if (this.closed) throw abortReason(this.signal);
   }
 
-  /** Shut the runtime down, then make sure no agent process is left, then drop the private channel. */
-  private async teardown(channel: SubmissionChannel): Promise<void> {
+  /**
+   * A fresh session ends with its step: runtime shut down, no agent process left, channel dropped.
+   * A shared session stays: only the rest of the step's turn is cancelled and the session is handed
+   * on, unless the step found it broken, when it is closed so the next attempt starts a new one.
+   */
+  private async teardown(host: AcpxSessionHost, release: (() => void) | undefined): Promise<void> {
     this.closed = true;
+    host.stepHandler = undefined;
+    host.onRegistryFailure = () => undefined;
+    const pool = this.options.sessions;
+    const key = this.sharedKey();
+    if (release === undefined || pool === undefined || key === undefined) {
+      try {
+        await host.close();
+      } finally {
+        await this.removeHook?.();
+      }
+      return;
+    }
     try {
-      if (this.runtime !== undefined) await settleWithin(this.runtime.shutdown(), this.graceMs);
-      await this.reapAgents();
-      await this.registrations;
+      const stopped = this.turnFinished || (await this.cancelTurn("workflow step ended"));
+      if (!stopped || this.broken) await pool.discard(key, host);
     } finally {
-      await this.removeHook?.();
-      await this.cleanRemoteSocket();
-      await channel.close();
+      release();
     }
-  }
-
-  /** Best effort: ssh normally removes the forwarded socket when it exits, so this only mops up. */
-  private async cleanRemoteSocket(): Promise<void> {
-    const { remote } = this.options;
-    if (remote === undefined || this.remoteSocketPath === undefined) return;
-    const clean = this.options.remoteCleanup ?? removeRemoteSocket;
-    await settleWithin(clean(remote, this.remoteSocketPath), REMOTE_CLEANUP_MS);
-  }
-
-  private async reapAgents(): Promise<void> {
-    const deadline = Date.now() + this.graceMs;
-    while (this.agentPids.size > 0 && Date.now() < deadline) await sleep(25);
-    for (const pid of this.agentPids) {
-      killQuietly(pid);
-      this.tellRegistry("unregister", pid);
-    }
-    this.agentPids.clear();
   }
 }
 
@@ -706,17 +995,36 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-/** Wait for a promise, but never longer than `ms`; its failure is not the caller's concern. */
-async function settleWithin(promise: Promise<unknown>, ms: number): Promise<void> {
+/**
+ * Wait for a promise, but never longer than `ms`; its failure is not the caller's concern. Resolves
+ * true when the promise settled in time.
+ */
+async function settleWithin(promise: Promise<unknown>, ms: number): Promise<boolean> {
   let timer: NodeJS.Timeout | undefined;
-  await Promise.race([
+  const settled = await Promise.race([
     promise.then(
-      () => undefined,
-      () => undefined,
+      () => true,
+      () => true,
     ),
-    new Promise<void>((resolve) => (timer = setTimeout(resolve, ms))),
+    new Promise<boolean>((resolve) => (timer = setTimeout(() => resolve(false), ms))),
   ]);
   clearTimeout(timer);
+  return settled;
+}
+
+/** Wait for a promise, or throw the abort reason as soon as `signal` aborts. */
+async function untilOrAbort(promise: Promise<unknown>, signal: AbortSignal): Promise<void> {
+  throwIfAborted(signal);
+  let onAbort: () => void = () => undefined;
+  const aborted = new Promise<never>((_, reject) => {
+    onAbort = () => reject(abortReason(signal));
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  try {
+    await Promise.race([promise, aborted]);
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+  }
 }
 
 function killQuietly(pid: number): void {
@@ -772,8 +1080,8 @@ const REMOTE_CLAUDE_COMMAND = [
 const REMOTE_NODE = "/opt/homebrew/bin/node";
 
 /** A socket name only this step uses, on the remote machine, so no step can hit another's socket. */
-function remoteSocketPathFor(request: AgentStepRequest): string {
-  const attempt = request.contract.attemptId.replaceAll(/[^A-Za-z0-9_-]/g, "").slice(0, 24);
+function remoteSocketPathFor(attemptId: string): string {
+  const attempt = attemptId.replaceAll(/[^A-Za-z0-9_-]/g, "").slice(0, 24);
   return `/tmp/pwx-${attempt}-${crypto.randomBytes(6).toString("hex")}.sock`;
 }
 
