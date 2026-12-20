@@ -5146,6 +5146,7 @@ function snapshotNode(
     if (node.allowedTools !== undefined) common.allowedTools = [...node.allowedTools];
     if (node.agent !== undefined) common.agent = node.agent;
     if (node.model !== undefined) common.model = node.model;
+    if (node.session !== undefined) common.session = node.session;
     if (node.remote !== undefined) common.remote = structuredClone(node.remote);
     if (node.maxToolCalls !== undefined) common.maxToolCalls = node.maxToolCalls;
   }

@@ -43,6 +43,9 @@ export const TOOL_CALL_COUNTING_AGENTS: readonly HarnessControlledAgent[] = ["ag
  */
 export const TOOL_CALL_BUDGET_AGENTS: readonly HarnessControlledAgent[] = ["claude"];
 
+/** Agents whose steps can share one session: Claude, whose step limits a mod enforces per step. */
+const SHARED_SESSION_AGENTS: readonly string[] = ["claude"];
+
 export function isHarnessControlledAgent(agent: string): agent is HarnessControlledAgent {
   return (HARNESS_CONTROLLED_AGENTS as readonly string[]).includes(agent);
 }
@@ -133,7 +136,16 @@ function assertValidAgentRouting(node: AgentNodeDefinition, nodeId: string): voi
   ) {
     fail(`node ${nodeId} maxToolCalls must be a positive whole number`);
   }
+  if (
+    node.session !== undefined &&
+    (typeof node.session !== "string" || node.session.trim() === "")
+  ) {
+    fail(`node ${nodeId} session must be a nonempty session name`);
+  }
   if (node.agent === undefined) {
+    if (node.session !== undefined) {
+      fail(`node ${nodeId} sets session, but session needs agent "claude"`);
+    }
     if (node.model !== undefined) {
       fail(`node ${nodeId} sets model ${JSON.stringify(node.model)}, but model needs agent`);
     }
@@ -164,6 +176,18 @@ function assertValidAgentRouting(node: AgentNodeDefinition, nodeId: string): voi
     );
   }
   if (node.remote !== undefined) assertValidRemote(node, nodeId);
+  if (node.session !== undefined) {
+    if (!SHARED_SESSION_AGENTS.includes(node.agent)) {
+      fail(
+        `node ${nodeId} sets session with agent ${JSON.stringify(node.agent)}, but session works only with ${JSON.stringify(SHARED_SESSION_AGENTS)}`,
+      );
+    }
+    if (node.remote !== undefined) {
+      fail(
+        `node ${nodeId} sets session with remote: a shared session loads the step-budget mod into a local Claude process, which a remote (ssh) agent does not get`,
+      );
+    }
+  }
   if (node.allowedTools === undefined) {
     fail(
       `node ${nodeId} sets agent ${JSON.stringify(node.agent)} without allowedTools: list the agent tools the step may use, for example ["Read", "Grep", "Glob"], or [] for only the workflow tool`,

@@ -219,6 +219,88 @@ describe("remote on a step: validation", () => {
   });
 });
 
+describe("session on a step: validation", () => {
+  it("accepts a nonempty session on claude, with or without a model and budget", () => {
+    expect(() =>
+      oneStep(
+        agent({
+          prompt,
+          agent: "claude",
+          allowedTools: ["Read"],
+          session: "work",
+        }),
+      )(),
+    ).not.toThrow();
+    expect(() =>
+      oneStep(
+        agent({
+          prompt,
+          agent: "claude",
+          model: "sonnet",
+          allowedTools: [],
+          maxToolCalls: 4,
+          session: "work",
+        }),
+      )(),
+    ).not.toThrow();
+  });
+
+  it("rejects session without agent, naming the step", () => {
+    expect(nodeError(oneStep(agent({ prompt, session: "work" })))).toContain(
+      'node review sets session, but session needs agent "claude"',
+    );
+  });
+
+  it.each([{ session: "" }, { session: "  " }, { session: 3 }])(
+    "rejects an empty or non-string session: %j",
+    (fields) => {
+      expect(
+        nodeError(
+          oneStep(
+            agent({
+              prompt,
+              agent: "claude",
+              allowedTools: [],
+              ...fields,
+            } as never),
+          ),
+        ),
+      ).toContain("session must be a nonempty session name");
+    },
+  );
+
+  it("rejects session on agy, whose steps cannot share a session", () => {
+    const message = nodeError(
+      oneStep(
+        agent({
+          prompt,
+          agent: "agy",
+          allowedTools: [],
+          maxToolCalls: 5,
+          session: "work",
+        }),
+      ),
+    );
+    expect(message).toContain('node review sets session with agent "agy"');
+    expect(message).toContain('session works only with ["claude"]');
+  });
+
+  it("rejects session with remote, which cannot load the step-budget mod", () => {
+    const message = nodeError(
+      oneStep(
+        agent({
+          prompt,
+          agent: "claude",
+          allowedTools: [],
+          session: "work",
+          remote: { host: "box", cwd: "/work" },
+        }),
+      ),
+    );
+    expect(message).toContain("node review sets session with remote");
+  });
+});
+
 describe("agent and model on a step: reach the engine request, child graphs and snapshots", () => {
   class Recorder implements AgentStepExecutor {
     readonly requests: AgentStepRequest[] = [];
@@ -258,6 +340,76 @@ describe("agent and model on a step: reach the engine request, child graphs and 
       model: "sonnet",
       contract: { allowedTools: [] },
     });
+  });
+
+  it("passes a step's session with the tools of every step that names it, and nothing for the others", async () => {
+    const recorder = new Recorder();
+    const workflow = defineWorkflow({
+      name: "session-request",
+      startAt: "scout",
+      nodes: {
+        scout: agent({
+          prompt,
+          agent: "claude",
+          allowedTools: ["Read", "Grep"],
+          session: "work",
+        }),
+        build: agent({
+          prompt,
+          agent: "claude",
+          allowedTools: ["Read", "Edit"],
+          session: "work",
+        }),
+        review: agent({ prompt, agent: "claude", allowedTools: ["Read"] }),
+      },
+      edges: [
+        { from: "scout", to: "build" },
+        { from: "build", to: "review" },
+      ],
+    });
+    const { state } = await new WorkflowEngine({
+      executor: recorder,
+      databasePath: await makeStateDatabasePath("routing-session-request"),
+    }).run(workflow, {});
+    expect(state.status).toBe("completed");
+    const [scout, build, review] = recorder.requests;
+    const session = { name: "work", allowedTools: ["Read", "Grep", "Edit"] };
+    expect(scout).toMatchObject({ session });
+    expect(build).toMatchObject({ session });
+    expect(review).not.toHaveProperty("session");
+    expect(build?.contract.allowedTools).toEqual(["Read", "Edit"]);
+    expect(createDefinitionSnapshot(workflow).nodes.scout).toMatchObject({
+      session: "work",
+    });
+    const compiled = compileWorkflowDefinition(
+      defineWorkflow({
+        name: "session-parent",
+        startAt: "start",
+        nodes: { start: compute({ run: () => ({}) }) },
+        includes: {
+          child: includeWorkflow(
+            defineWorkflow({
+              name: "session-child",
+              startAt: "inspect",
+              nodes: {
+                inspect: agent({
+                  prompt,
+                  agent: "claude",
+                  allowedTools: [],
+                  session: "work",
+                }),
+              },
+              edges: [],
+              exits: {
+                done: { from: "inspect", validate: (value: unknown) => value },
+              },
+            }),
+          ),
+        },
+        edges: [{ from: "start", to: "child" }],
+      }),
+    );
+    expect(compiled.nodes["child/inspect"]).toMatchObject({ session: "work" });
   });
 
   it("passes remote on the request, into included workflows and into the snapshot", async () => {

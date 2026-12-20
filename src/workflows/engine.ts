@@ -1359,6 +1359,7 @@ export class WorkflowEngine {
         prompt,
         ...(node.agent === undefined ? {} : { agent: node.agent }),
         ...(node.model === undefined ? {} : { model: node.model }),
+        ...(node.session === undefined ? {} : { session: sharedSession(workflow, node.session) }),
         ...(node.remote === undefined ? {} : { remote: node.remote }),
         ...(state.runTitle !== undefined || node.statusDetail !== undefined
           ? {
@@ -1834,6 +1835,19 @@ function assistantMessageOutput(
   return typeof expectedOutput === "object" && expectedOutput?.kind === "assistant-message"
     ? expectedOutput
     : undefined;
+}
+
+/** A shared session's name and the tools of every step in `workflow` that names it, in first-seen order. */
+function sharedSession(
+  workflow: WorkflowDefinition,
+  name: string,
+): { name: string; allowedTools: string[] } {
+  const allowedTools = new Set<string>();
+  for (const node of Object.values(workflow.nodes)) {
+    if (node.nodeType !== "agent" || node.session !== name) continue;
+    for (const tool of node.allowedTools ?? []) allowedTools.add(tool);
+  }
+  return { name, allowedTools: [...allowedTools] };
 }
 
 function assistantMessageConfig(node: AgentNodeDefinition): AssistantMessageOutput | undefined {

@@ -164,6 +164,12 @@ type AgentNodeBase = WorkflowNodeCommon & {
   /** Model to select on `agent` before the step runs. Needs `agent`. */
   model?: string;
   /**
+   * Name of a shared Claude session. Claude steps of one run with the same name run in one
+   * Claude Code session, so a later step keeps what an earlier one learned. A step without it
+   * starts a fresh session. Needs `agent: "claude"`; refused with `remote`.
+   */
+  session?: string;
+  /**
    * Run the agent on another machine over ssh instead of on the machine that runs the workflow.
    * Needs `agent: "claude"`; the run graph, gates and submissions stay on the workflow machine.
    */
@@ -749,6 +755,7 @@ export type WorkflowNodeSnapshot = {
   allowedTools?: string[];
   agent?: string;
   model?: string;
+  session?: string;
   remote?: RemoteAgentTarget;
   maxToolCalls?: number;
   settingsRoute?: true;
@@ -917,6 +924,11 @@ export type AgentStepRequest = {
   agent?: string;
   /** The step's `model`, applied to `agent`. */
   model?: string;
+  /**
+   * The step's shared Claude session: its `name`, and the union of `allowedTools` over every step
+   * of the workflow that names it, which the session is created with.
+   */
+  session?: { name: string; allowedTools: string[] };
   /** The step's `remote`: the machine `agent` runs on instead of this one. */
   remote?: RemoteAgentTarget;
   /**

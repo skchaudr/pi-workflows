@@ -470,6 +470,7 @@ function wrapNode(
         ...(node.allowedTools === undefined ? {} : { allowedTools: [...node.allowedTools] }),
         ...(node.agent === undefined ? {} : { agent: node.agent }),
         ...(node.model === undefined ? {} : { model: node.model }),
+        ...(node.session === undefined ? {} : { session: node.session }),
         ...(node.remote === undefined ? {} : { remote: structuredClone(node.remote) }),
         ...(node.maxToolCalls === undefined ? {} : { maxToolCalls: node.maxToolCalls }),
       };
