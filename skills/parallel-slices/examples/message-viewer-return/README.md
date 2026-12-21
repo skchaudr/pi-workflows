@@ -11,7 +11,6 @@ repairs; only the review is fresh.
 
 | Step | Kind | Tools | Budget | Next |
 | :--- | :--- | :--- | ---: | :--- |
-| baseline | action | git (read) | | scout. Refuses unless on `main` and clean; records HEAD |
 | scout | work | Read, Grep, Glob | 15 | build. Submits file:line facts, verbatim regions, plan, test filters |
 | build | work | none | | apply. Unified diff against HEAD, only under `crates/codegen/xai-grok-pager/` |
 | apply | action | `git apply --recount --intent-to-add` | | integrate if ok; else apply_failed |
@@ -22,10 +21,10 @@ repairs; only the review is fresh.
 | review | fresh | Read, Grep, `Bash(git diff:*)` | 20 | decide. pass/fail with findings, against the change statement; gets verify's record, not the integrator's claim |
 | decide | work | none | | route_decision. `land` only on a pass; `generate` or `edit` only on a fail (checked in `validate`) |
 | route_decision | compute | | | land / reset (generate) / repair_edit (edit); a third repair round ends the run |
-| reset | action | `git reset --hard HEAD`, `git clean -fd` | | repair_generate. Safe because baseline proved the tree clean |
+| reset | action | `git restore --source=HEAD --staged --worktree` on the files the last applied diff touched; files it created are unstaged and deleted | | repair_generate. Nothing else in the checkout is touched |
 | repair_generate | work | none | | apply. A full replacement diff against HEAD |
 | repair_edit | work | Read, Edit | 25 | integrate |
-| land | action | git add/commit/push | | end. Commit with `Co-authored-by: claude-code sonnet-5.5`, `git push origin main`; refuses if HEAD moved |
+| land | action | git add/commit/push | | end. Stages only `git diff --name-only HEAD` under the pager crate plus files the applied diffs created, commits just those with `Co-authored-by: claude-code sonnet-5.5`, `git push origin main`; refuses off `main` |
 
 Caps: 3 failed applies, 3 failed verifies (2 retries), 2 repair rounds, `maxSteps: 80`. repair_edit goes to integrate, which always precedes verify. A cap is a thrown error, so the run fails with the
 reason and leaves the working tree as it is; nothing is committed.
@@ -44,8 +43,8 @@ Check without running (loads the file, lists nodes, tools and every path):
 node dist/viewer/cli.js check "$PWD/skills/parallel-slices/examples/message-viewer-return/message-viewer-return.workflow.ts" --cwd /Volumes/Mini-SSD/offload/repos/grok-build --strict --max-loops 4 --paths
 ```
 
-The grok-build checkout must be on `main` with no uncommitted changes: the run commits everything dirty at
-land, and `reset` discards everything dirty.
+The run starts at scout. `reset` and `land` touch only the files the run's diffs and edits touched, so other
+work in the checkout is left alone.
 
 ## After it lands
 

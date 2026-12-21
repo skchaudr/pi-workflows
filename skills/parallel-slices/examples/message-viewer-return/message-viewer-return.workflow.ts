@@ -1,4 +1,6 @@
 import { spawn, spawnSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
 import {
   action,
   agent,
@@ -20,7 +22,6 @@ import {
  *
  * Shape (every Claude step is sonnet; `work` is one shared session, `review` is fresh):
  *
- *   baseline         refuses unless the checkout is on main and clean; records HEAD                (action)
  *   scout     work   Read Grep Glob, 15 calls: file:line facts, verbatim regions, change plan
  *   build     work   no tools: the change as a unified diff against HEAD
  *   apply            git apply the diff; ok -> integrate, failure -> apply_failed                   (action)
@@ -31,10 +32,10 @@ import {
  *   review    fresh  Read Grep Bash(git diff), 20 calls: pass/fail against the change statement, given verify's tail
  *   decide    work   no tools: mode land | generate | edit (land only on a pass)
  *   route_decision   counts repair rounds; a third repair ends the run
- *   reset            generate only: back to HEAD so the new diff applies to a clean tree            (action)
+ *   reset            generate only: undoes only the files the last applied diff touched            (action)
  *   repair_generate work  no tools: full replacement diff against HEAD -> apply
  *   repair_edit  work  Read Edit, 25 calls -> integrate
- *   land             commit with the trailer and push to origin main                                (action)
+ *   land             stages only the files the run touched, commits with the trailer, pushes main   (action)
  *
  * Nothing is built in release or installed here. After land, run scripts/install-fork.sh and look at the
  * screen by hand.
@@ -95,6 +96,26 @@ function run(command: string, args: string[], signal: AbortSignal) {
   });
 }
 
+/** Files a unified diff touches, read from its own headers. Only paths under the pager crate count. */
+function diffFiles(diff: string) {
+  const created: string[] = [];
+  const restore: string[] = [];
+  const remove: string[] = [];
+  const inCrate = (p: string) => p.startsWith(`${CRATE}/`) && !p.split("/").includes("..");
+  for (const section of diff.split(/^(?=diff --git )/m)) {
+    const head = /^diff --git a\/(.+?) b\/(.+)$/m.exec(section);
+    if (!head) continue;
+    const [a, b] = [head[1] as string, head[2] as string];
+    if (/^new file mode /m.test(section) || /^--- \/dev\/null$/m.test(section)) {
+      if (inCrate(b)) created.push(b);
+    } else {
+      if (inCrate(a)) restore.push(a);
+      if (a !== b && inCrate(b)) remove.push(b); // a rename's new path
+    }
+  }
+  return { created, restore, remove: [...new Set([...created, ...remove])], touched: [...new Set([...created, ...restore, ...remove])] };
+}
+
 const stepsOf = (ctx: Ctx, ...ids: string[]) =>
   (ctx.state.steps as Step[]).filter((s) => ids.includes(s.nodeId) && s.outcome === "ok");
 
@@ -135,21 +156,9 @@ const DIFF_OUTPUT = `{ "diff": "the whole unified diff as one string", "summary"
 export default defineWorkflow({
   name: "message-viewer-return",
   title: "Tab back into the message viewer where you left it",
-  startAt: "baseline",
+  startAt: "scout",
   maxSteps: 80,
   nodes: {
-    baseline: action({
-      effect: idempotentEffect("git.read"),
-      run: () => {
-        const branch = git(["rev-parse", "--abbrev-ref", "HEAD"]).out;
-        const head = git(["rev-parse", "HEAD"]).out;
-        const dirty = git(["status", "--porcelain"]).out;
-        if (branch !== "main") fail(`checkout is on ${JSON.stringify(branch)}, not main`);
-        if (dirty !== "") fail(`checkout is not clean; repair_generate resets to HEAD, so start clean:\n${dirty}`);
-        return { branch, head };
-      },
-    }),
-
     scout: agent({
       agent: "claude",
       model: MODEL,
@@ -393,7 +402,7 @@ export default defineWorkflow({
           JSON.stringify(outputs.review, null, 2),
           "",
           'Choose the next move: "land" when the verdict is pass; on a fail, "edit" when the diff is right in shape and the findings are fixes to',
-          'it (integrate edits the files in place), or "generate" when the diff itself is wrong or needs replacing (the tree is reset to HEAD and you write a',
+          'it (integrate edits the files in place), or "generate" when the diff itself is wrong or needs replacing (the files that diff touched are put back to HEAD and you write a',
           "full new diff). Judge from the findings and what you know of the change from the earlier steps.",
         ].join("\n"),
       expectedOutput: `{ "mode": "land" | "generate" | "edit", "reason": "one sentence" }`,
@@ -420,14 +429,21 @@ export default defineWorkflow({
     }),
 
     reset: action({
-      effect: idempotentEffect("git.reset"),
-      run: () => {
-        const head = git(["rev-parse", "HEAD"]).out;
-        // The baseline step proved the checkout was clean at HEAD, so everything dirty now is this run's.
-        const reset = git(["reset", "--hard", "HEAD"]);
-        const clean = git(["clean", "-fd"]);
-        if (!reset.ok || !clean.ok) fail(`reset failed: ${reset.err} ${clean.err}`);
-        return { head, reset: true };
+      effect: idempotentEffect("git.reset-diff-files"),
+      run: (ctx) => {
+        const { diff } = ctx.outputs[lastGenerator(ctx)] as { diff: string };
+        const { restore, remove } = diffFiles(diff);
+        // Tracked files go back to HEAD (index and worktree); files the diff created are unstaged and deleted.
+        // Nothing else in the checkout is touched.
+        if (restore.length > 0) {
+          const r = git(["restore", "--source=HEAD", "--staged", "--worktree", "--", ...restore]);
+          if (!r.ok) fail(`restoring ${restore.join(", ")} failed: ${r.err}`);
+        }
+        for (const file of remove) {
+          git(["reset", "-q", "--", file]);
+          fs.rmSync(path.join(process.cwd(), file), { force: true });
+        }
+        return { restored: restore, removed: remove };
       },
     }),
 
@@ -439,7 +455,7 @@ export default defineWorkflow({
       timeoutMs: 15 * 60_000,
       prompt: ({ outputs }) =>
         [
-          "No tools in this step. The tree has been reset to HEAD: nothing of the earlier diff or of the integrator's edits is in it any more.",
+          "No tools in this step. The files your earlier diff touched have been put back to HEAD: nothing of that diff or of the integrator's edits to those files is in them any more.",
           "Write the whole change again as one new diff against HEAD, folding in what the review found and what the integrator fixed by hand",
           "(you have both in this session). Use the regions you read in the scout step.",
           "",
@@ -484,27 +500,30 @@ export default defineWorkflow({
 
     land: action({
       effect: manualEffect("git.commit-push"),
-      run: ({ outputs, state }) => {
-        const base = outputs.baseline as { head: string };
+      run: (ctx) => {
+        const { outputs } = ctx;
         const branch = git(["rev-parse", "--abbrev-ref", "HEAD"]).out;
-        const head = git(["rev-parse", "HEAD"]).out;
-        if (branch !== "main" || head !== base.head) fail(`HEAD moved during the run (${base.head} -> ${branch}@${head}); not committing`);
-        const { summary } = outputs[lastGenerator({ state, outputs } as Ctx)] as { summary: string };
+        if (branch !== "main") fail(`checkout is on ${JSON.stringify(branch)}, not main; not committing`);
+        const { summary } = outputs[lastGenerator(ctx)] as { summary: string };
         const review = outputs.review as { summary: string };
         const message = `${summary}\n\n${review.summary}\n\nWritten by the message-viewer-return workflow; review passed.\n\n${TRAILER}\n`;
-        const add = git(["add", "-A"]);
+        // Only what the run touched: tracked files changed under the crate (the diffs' and the edits'), plus files the diffs created.
+        const changed = git(["diff", "--name-only", "HEAD", "--", `${CRATE}/`]).out.split("\n").filter((f) => f !== "");
+        const created = stepsOf(ctx, "build", "repair_generate").flatMap((s) => diffFiles(String((s.output as Dict).diff)).created);
+        const files = [...new Set([...changed, ...created.filter((f) => fs.existsSync(path.join(process.cwd(), f)))])];
+        if (files.length === 0) fail("nothing to commit: the run's files show no change");
+        const add = git(["add", "--", ...files]);
         if (!add.ok) fail(`git add failed: ${add.err}`);
-        const commit = git(["commit", "-F", "-"], message);
+        const commit = git(["commit", "-F", "-", "--", ...files], message);
         if (!commit.ok) fail(`git commit failed: ${commit.err || commit.out}`);
         const commitHash = git(["rev-parse", "HEAD"]).out;
         const push = git(["push", "origin", "main"]);
         if (!push.ok) fail(`committed ${commitHash} but git push origin main failed: ${push.err}`);
-        return { commit: commitHash, pushed: true };
+        return { commit: commitHash, pushed: true, files };
       },
     }),
   },
   edges: [
-    { from: "baseline", to: "scout" },
     { from: "scout", to: "build" },
     { from: "build", to: "apply" },
     { from: "apply", switch: { on: "$.ok", cases: { true: "integrate", false: "apply_failed" } } },
