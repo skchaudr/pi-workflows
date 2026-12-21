@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import {
   action,
   agent,
@@ -26,7 +26,9 @@ import {
  *   apply            git apply the diff; ok -> integrate, failure -> apply_failed                   (action)
  *   apply_failed     counts failed applies; back to the step that wrote the diff, 3 failures end the run
  *   integrate work   Read Edit Bash(cargo check/test), 25 calls: check, targeted tests, fix, report
- *   review    fresh  Read Grep Bash(git diff), 20 calls: pass/fail against the change statement
+ *   verify           re-runs cargo check and the integrator's test commands itself; pass -> review    (action)
+ *   verify_failed    counts failed verifies; back to integrate with the failing tail, 3rd failure ends the run
+ *   review    fresh  Read Grep Bash(git diff), 20 calls: pass/fail against the change statement, given verify's tail
  *   decide    work   no tools: mode land | generate | edit (land only on a pass)
  *   route_decision   counts repair rounds; a third repair ends the run
  *   reset            generate only: back to HEAD so the new diff applies to a clean tree            (action)
@@ -42,6 +44,8 @@ const CRATE = "crates/codegen/xai-grok-pager";
 const MODEL = "sonnet";
 const MAX_APPLY_FAILURES = 3;
 const MAX_REPAIR_ROUNDS = 2;
+const MAX_VERIFY_FAILURES = 3;
+const TEST_COMMAND = /^cargo test --release -p xai-grok-pager --lib [A-Za-z0-9_:.-]+$/;
 const TRAILER = "Co-authored-by: claude-code sonnet-5.5";
 
 const CHANGE = [
@@ -74,6 +78,21 @@ function git(args: string[], input?: string) {
     maxBuffer: 64 * 1024 * 1024,
   });
   return { ok: r.status === 0, out: (r.stdout ?? "").trim(), err: `${r.stderr ?? ""}${r.error ? String(r.error) : ""}`.trim() };
+}
+
+/** Run a command without a shell; resolve with its exit code and the last lines of its output. */
+function run(command: string, args: string[], signal: AbortSignal) {
+  return new Promise<{ ok: boolean; tail: string }>((resolve) => {
+    const child = spawn(command, args, { cwd: process.cwd(), signal, stdio: ["ignore", "pipe", "pipe"] });
+    let out = "";
+    const take = (chunk: Buffer) => {
+      out = (out + chunk.toString()).slice(-200_000);
+    };
+    child.stdout.on("data", take);
+    child.stderr.on("data", take);
+    child.on("error", (e) => resolve({ ok: false, tail: `${out}\n${String(e)}` }));
+    child.on("close", (code) => resolve({ ok: code === 0, tail: out.trim().split("\n").slice(-40).join("\n") }));
+  });
 }
 
 const stepsOf = (ctx: Ctx, ...ids: string[]) =>
@@ -117,7 +136,7 @@ export default defineWorkflow({
   name: "message-viewer-return",
   title: "Tab back into the message viewer where you left it",
   startAt: "baseline",
-  maxSteps: 60,
+  maxSteps: 80,
   nodes: {
     baseline: action({
       effect: idempotentEffect("git.read"),
@@ -233,6 +252,7 @@ export default defineWorkflow({
       prompt: ({ outputs }) => {
         const scout = outputs.scout as { testFilters: string[] };
         const review = outputs.review as { findings?: unknown } | undefined;
+        const verify = outputs.verify as { ok?: boolean; command?: string; tail?: string } | undefined;
         return [
           "The diff is applied in the checkout and not committed. Make it build and pass tests. Do not commit, push, change git state,",
           "or run anything but the cargo commands below.",
@@ -244,7 +264,16 @@ export default defineWorkflow({
           "3. Fix failures your change caused, staying inside the change; never weaken or skip a test. A failure that exists without your change",
           "   (docs/BUILD-side-panel-pages-2026-11-16.md records footer-hint snapshot failures, `Ctrl+x` vs `Ctrl+.`) is reported, not fixed.",
           ...(review ? ["", "A review found these; the repair is yours to make:", JSON.stringify(review.findings, null, 2)] : []),
+          ...(verify?.ok === false
+            ? [
+                "",
+                "The workflow re-ran the checks itself after your last report and they FAILED. Fix this, then rerun and submit again:",
+                `command: ${verify.command}`,
+                clip(verify.tail ?? "", 4000),
+              ]
+            : []),
           "",
+          "Use test commands of exactly the form `cargo test --release -p xai-grok-pager --lib <filter>` (one filter, no extra flags): the workflow reruns them.",
           "Submit what ran and what passed. `tail` is the last lines of that command's real output, not a summary.",
         ].join("\n");
       },
@@ -258,6 +287,9 @@ export default defineWorkflow({
         if (!list(tests) || !tests.every((t) => isRecord(t) && text(t.command) && typeof t.passed === "boolean" && text(t.tail))) {
           fail("tests must be a nonempty list of { command, passed, tail } with real output tails");
         }
+        if (!(tests as Dict[]).some((t) => TEST_COMMAND.test(String(t.command).trim()))) {
+          fail("at least one test command must be exactly `cargo test --release -p xai-grok-pager --lib <filter>` so the workflow can rerun it");
+        }
         const failed = (tests as Dict[]).filter((t) => t.passed !== true).map((t) => t.command);
         if (failed.length > 0) fail(`tests still failing: ${failed.join("; ")}. Fix them, or, if the failure is not yours, run the filter without it.`);
         return {
@@ -267,6 +299,42 @@ export default defineWorkflow({
           unrelatedFailures: Array.isArray(output.unrelatedFailures) ? output.unrelatedFailures : [],
           fixed: typeof output.fixed === "string" ? output.fixed : "",
         };
+      },
+    }),
+
+    verify: action({
+      effect: idempotentEffect("cargo.check-test"),
+      timeoutMs: 45 * 60_000,
+      run: async ({ outputs, signal }) => {
+        const integrate = outputs.integrate as { tests: Array<{ command: string }> };
+        const scout = outputs.scout as { testFilters: string[] };
+        const fromIntegrate = integrate.tests.map((t) => t.command.trim()).filter((c) => TEST_COMMAND.test(c));
+        const commands = [
+          "cargo check -p xai-grok-pager",
+          ...(fromIntegrate.length > 0
+            ? [...new Set(fromIntegrate)]
+            : scout.testFilters.filter((f) => /^[A-Za-z0-9_:.-]+$/.test(f)).map((f) => `cargo test --release -p xai-grok-pager --lib ${f}`)),
+        ];
+        const ran: Array<{ command: string; ok: boolean }> = [];
+        for (const command of commands) {
+          const [bin, ...args] = command.split(" ");
+          const r = await run(bin as string, args, signal);
+          ran.push({ command, ok: r.ok });
+          if (!r.ok) return { ok: false, command, ran, tail: clip(r.tail, 3000) };
+          if (command === commands.at(-1)) return { ok: true, command, ran, tail: clip(r.tail, 3000) };
+        }
+        return { ok: false, command: "none", ran, tail: "no commands to run" };
+      },
+    }),
+
+    verify_failed: compute({
+      run: (ctx) => {
+        const failures = stepsOf(ctx, "verify").filter((s) => isRecord(s.output) && s.output.ok === false).length;
+        const v = ctx.outputs.verify as { command: string; tail: string };
+        if (failures >= MAX_VERIFY_FAILURES) {
+          fail(`verify failed ${failures} times (cap ${MAX_VERIFY_FAILURES}); last command ${v.command}:\n${v.tail}`);
+        }
+        return { to: "integrate", failures };
       },
     }),
 
@@ -288,7 +356,9 @@ export default defineWorkflow({
           "- no inline reply fields and no vim-style cursor on the main screen were added;",
           "- nothing unrelated changed; state saved on leaving the viewer is cleared when it should not be restored;",
           "- a test covers the return, and it would fail without the change.",
-          "You may not build or run tests. The integrator reports they passed: " + JSON.stringify(outputs.integrate),
+          "You may not build or run tests. The workflow itself re-ran the checks after the integrator and recorded:",
+          JSON.stringify(outputs.verify),
+          "(The integrator's own report is not evidence; this record is.) Judge whether those tests cover the change.",
           "",
           "Submit pass when the diff does what was asked and breaks nothing you can find; otherwise fail, with each finding and the fix it needs.",
         ].join("\n"),
@@ -439,7 +509,9 @@ export default defineWorkflow({
     { from: "build", to: "apply" },
     { from: "apply", switch: { on: "$.ok", cases: { true: "integrate", false: "apply_failed" } } },
     { from: "apply_failed", switch: { on: "$.to", cases: { build: "build", repair_generate: "repair_generate" } } },
-    { from: "integrate", to: "review" },
+    { from: "integrate", to: "verify" },
+    { from: "verify", switch: { on: "$.ok", cases: { true: "review", false: "verify_failed" } } },
+    { from: "verify_failed", to: "integrate" },
     { from: "review", to: "decide" },
     { from: "decide", to: "route_decision" },
     { from: "route_decision", switch: { on: "$.route", cases: { land: "land", generate: "reset", edit: "repair_edit" } } },

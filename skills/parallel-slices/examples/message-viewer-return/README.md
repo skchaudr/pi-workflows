@@ -16,8 +16,10 @@ repairs; only the review is fresh.
 | build | work | none | | apply. Unified diff against HEAD, only under `crates/codegen/xai-grok-pager/` |
 | apply | action | `git apply --recount --intent-to-add` | | integrate if ok; else apply_failed |
 | apply_failed | compute | | | back to the step that wrote the diff (build or repair_generate); 3 failed applies in the run end it |
-| integrate | work | Read, Edit, `Bash(cargo check:*)`, `Bash(cargo test:*)` | 25 | review. `cargo check -p xai-grok-pager`, then `cargo test --release -p xai-grok-pager --lib <filter>`; must submit passing runs with output tails |
-| review | fresh | Read, Grep, `Bash(git diff:*)` | 20 | decide. pass/fail with findings, against the change statement |
+| integrate | work | Read, Edit, `Bash(cargo check:*)`, `Bash(cargo test:*)` | 25 | verify. `cargo check -p xai-grok-pager`, then `cargo test --release -p xai-grok-pager --lib <filter>`; must submit passing runs with output tails, at least one in exactly that test form |
+| verify | action | runs `cargo check -p xai-grok-pager` and the integrator's test commands itself (scout's filters if none match the form), no shell | | review if all pass, with the real output tail; else verify_failed |
+| verify_failed | compute | | | back to integrate with the failing command and tail in its prompt; the 3rd failed verify in the run ends it |
+| review | fresh | Read, Grep, `Bash(git diff:*)` | 20 | decide. pass/fail with findings, against the change statement; gets verify's record, not the integrator's claim |
 | decide | work | none | | route_decision. `land` only on a pass; `generate` or `edit` only on a fail (checked in `validate`) |
 | route_decision | compute | | | land / reset (generate) / repair_edit (edit); a third repair round ends the run |
 | reset | action | `git reset --hard HEAD`, `git clean -fd` | | repair_generate. Safe because baseline proved the tree clean |
@@ -25,7 +27,7 @@ repairs; only the review is fresh.
 | repair_edit | work | Read, Edit | 25 | integrate |
 | land | action | git add/commit/push | | end. Commit with `Co-authored-by: claude-code sonnet-5.5`, `git push origin main`; refuses if HEAD moved |
 
-Caps: 3 failed applies, 2 repair rounds, `maxSteps: 60`. A cap is a thrown error, so the run fails with the
+Caps: 3 failed applies, 3 failed verifies (2 retries), 2 repair rounds, `maxSteps: 80`. repair_edit goes to integrate, which always precedes verify. A cap is a thrown error, so the run fails with the
 reason and leaves the working tree as it is; nothing is committed.
 
 ## Start
