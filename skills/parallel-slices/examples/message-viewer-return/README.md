@@ -41,7 +41,7 @@ node dist/viewer/cli.js start skills/parallel-slices/examples/message-viewer-ret
 Check without running (loads the file, lists nodes, tools and every path):
 
 ```sh
-node dist/viewer/cli.js check "$PWD/skills/parallel-slices/examples/message-viewer-return/message-viewer-return.workflow.ts" --cwd /Volumes/Mini-SSD/offload/repos/grok-build --paths
+node dist/viewer/cli.js check "$PWD/skills/parallel-slices/examples/message-viewer-return/message-viewer-return.workflow.ts" --cwd /Volumes/Mini-SSD/offload/repos/grok-build --strict --max-loops 4 --paths
 ```
 
 The grok-build checkout must be on `main` with no uncommitted changes: the run commits everything dirty at
