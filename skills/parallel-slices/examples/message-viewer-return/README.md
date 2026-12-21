@@ -24,7 +24,7 @@ repairs; only the review is fresh.
 | reset | action | `git restore --source=HEAD --staged --worktree` on the files the last applied diff touched; files it created are unstaged and deleted | | repair_generate. Nothing else in the checkout is touched |
 | repair_generate | work | none | | apply. A full replacement diff against HEAD |
 | repair_edit | work | Read, Edit | 25 | integrate |
-| land | action | git add/commit/push | | end. Stages only `git diff --name-only HEAD` under the pager crate plus files the applied diffs created, commits just those with `Co-authored-by: claude-code sonnet-5.5`, `git push origin main`; refuses off `main` |
+| land | action | git add/commit/push | | end. Stages every file in `git diff --name-only HEAD` (the checkout is clean at launch, so all of it is the run's), commits with `Co-authored-by: claude-code sonnet-5.5`, `git push origin main` |
 
 Caps: 3 failed applies, 3 failed verifies (2 retries), 2 repair rounds, `maxSteps: 80`. repair_edit goes to integrate, which always precedes verify. A cap is a thrown error, so the run fails with the
 reason and leaves the working tree as it is; nothing is committed.

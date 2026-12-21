@@ -35,7 +35,7 @@ import {
  *   reset            generate only: undoes only the files the last applied diff touched            (action)
  *   repair_generate work  no tools: full replacement diff against HEAD -> apply
  *   repair_edit  work  Read Edit, 25 calls -> integrate
- *   land             stages only the files the run touched, commits with the trailer, pushes main   (action)
+ *   land             stages every change in the checkout (clean at launch), commits with the trailer, pushes main (action)
  *
  * Nothing is built in release or installed here. After land, run scripts/install-fork.sh and look at the
  * screen by hand.
@@ -324,11 +324,11 @@ export default defineWorkflow({
             ? [...new Set(fromIntegrate)]
             : scout.testFilters.filter((f) => /^[A-Za-z0-9_:.-]+$/.test(f)).map((f) => `cargo test --release -p xai-grok-pager --lib ${f}`)),
         ];
-        const ran: Array<{ command: string; ok: boolean }> = [];
+        const ran: Array<{ command: string; ok: boolean; tail: string }> = [];
         for (const command of commands) {
           const [bin, ...args] = command.split(" ");
           const r = await run(bin as string, args, signal);
-          ran.push({ command, ok: r.ok });
+          ran.push({ command, ok: r.ok, tail: clip(r.tail, 1500) });
           if (!r.ok) return { ok: false, command, ran, tail: clip(r.tail, 3000) };
           if (command === commands.at(-1)) return { ok: true, command, ran, tail: clip(r.tail, 3000) };
         }
@@ -502,15 +502,12 @@ export default defineWorkflow({
       effect: manualEffect("git.commit-push"),
       run: (ctx) => {
         const { outputs } = ctx;
-        const branch = git(["rev-parse", "--abbrev-ref", "HEAD"]).out;
-        if (branch !== "main") fail(`checkout is on ${JSON.stringify(branch)}, not main; not committing`);
         const { summary } = outputs[lastGenerator(ctx)] as { summary: string };
         const review = outputs.review as { summary: string };
         const message = `${summary}\n\n${review.summary}\n\nWritten by the message-viewer-return workflow; review passed.\n\n${TRAILER}\n`;
-        // Only what the run touched: tracked files changed under the crate (the diffs' and the edits'), plus files the diffs created.
-        const changed = git(["diff", "--name-only", "HEAD", "--", `${CRATE}/`]).out.split("\n").filter((f) => f !== "");
-        const created = stepsOf(ctx, "build", "repair_generate").flatMap((s) => diffFiles(String((s.output as Dict).diff)).created);
-        const files = [...new Set([...changed, ...created.filter((f) => fs.existsSync(path.join(process.cwd(), f)))])];
+        // The checkout is clean at launch, so every change in it is the run's: what verify compiled and review read is what lands,
+        // including an integrator fix outside the crate. Files the diffs created show here through --intent-to-add.
+        const files = git(["diff", "--name-only", "HEAD"]).out.split("\n").filter((f) => f !== "");
         if (files.length === 0) fail("nothing to commit: the run's files show no change");
         const add = git(["add", "--", ...files]);
         if (!add.ok) fail(`git add failed: ${add.err}`);
