@@ -55,7 +55,7 @@ const CHANGE = [
   "Today, after he presses Enter in the viewer to reply to a part and then Tab back to the conversation from the",
   "prompt editor, he lands on block selection and must press Enter again to reopen the message viewer.",
   "Wanted: Tab from the prompt editor back to the conversation reopens the message viewer at the exact spot",
-  "(message and cursor position) he left it.",
+  "(message and cursor position) he left it. Closing the viewer without replying (Esc) keeps today's Tab behavior.",
   "Not part of this change: inline reply fields, and a full vim cursor on the main screen.",
 ].join("\n");
 
@@ -196,10 +196,10 @@ export default defineWorkflow({
           "1. the message viewer: its state (which message, cursor position, anything else that places it) and how it opens and closes;",
           "2. the Enter / Esc / Tab handling between the prompt editor and the conversation: where Enter in the viewer hands focus to the prompt, and where Tab from the prompt lands on block selection;",
           "3. where the viewer's message and cursor state lives, or where it is dropped when focus leaves.",
+          "Lead: `block_viewer_resume` (saved by `dismiss_block_viewer`, restored by `install_block_viewer`) already keeps the spot; `Action::FocusScrollback` does not use it.",
           "",
           `Locate code with the Gortex code graph, which indexes this repository at the same commit on sab-air (${GORTEX_INDEX}):`,
-          `  ssh sab-air gortex explore --index ${GORTEX_INDEX} --format json "<what you are looking for>"`,
-          `  ssh sab-air gortex call search --index ${GORTEX_INDEX} --arg query=<symbol>`,
+          `  ssh sab-air gortex call search --index ${GORTEX_INDEX} --format gcx --arg limit=8 --arg query=<symbol or word>`,
           "Paths it returns are under that folder; the same path relative to the repository root is the file here. Then Read only the",
           "line ranges you need on this machine; never read a whole file.",
           "",
