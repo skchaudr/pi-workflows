@@ -1,5 +1,7 @@
 # message-viewer-return
 
+The workflow file is grok-build's `.pi/workflows/message-viewer-return.workflow.ts`; this folder holds its run records. In `grok acpx`: `/flow message-viewer-return`.
+
 One change to grok-build's pager, written, checked, reviewed and pushed by one workflow. Not run yet.
 
 The change: Tab from the prompt editor back to the conversation reopens the message viewer at the exact spot
@@ -34,13 +36,13 @@ reason and leaves the working tree as it is; nothing is committed.
 From a checkout whose `dist` is built, on a workflow server started from it:
 
 ```sh
-node dist/viewer/cli.js start skills/parallel-slices/examples/message-viewer-return/message-viewer-return.workflow.ts --cwd /Volumes/Mini-SSD/offload/repos/grok-build
+node dist/viewer/cli.js start message-viewer-return --cwd /Volumes/Mini-SSD/offload/repos/grok-build
 ```
 
 Check without running (loads the file, lists nodes, tools and every path):
 
 ```sh
-node dist/viewer/cli.js check "$PWD/skills/parallel-slices/examples/message-viewer-return/message-viewer-return.workflow.ts" --cwd /Volumes/Mini-SSD/offload/repos/grok-build --strict --max-loops 4 --paths
+node dist/viewer/cli.js check message-viewer-return --cwd /Volumes/Mini-SSD/offload/repos/grok-build --strict --max-loops 4 --paths
 ```
 
 The run starts at scout. `reset` and `land` touch only the files the run's diffs and edits touched, so other
