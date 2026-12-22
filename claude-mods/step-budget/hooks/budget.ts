@@ -67,6 +67,10 @@ export function parseStepFile(raw: string): StepLimits | undefined {
   };
 }
 
+/** The file that marks allowed call number `call` of a step, beside the step file. */
+export const callMarkPath = (stepFile: string, attemptId: string, call: number): string =>
+  `${stepFile}.${attemptId}.call-${call}`;
+
 /** An allowlist entry names the tool, or the tool with an argument pattern such as `Bash(git status:*)`. */
 export function isAllowedTool(tool: string, allowedTools: readonly string[]): boolean {
   return allowedTools.some((entry) => entry === tool || entry.startsWith(`${tool}(`));

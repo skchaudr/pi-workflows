@@ -263,7 +263,7 @@ type RunSourceRow = {
   sourceRevision: string;
 };
 
-type StoredAttemptReceipt = Pick<WorkflowStepRecord, "action" | "assistantMessage">;
+type StoredAttemptReceipt = Pick<WorkflowStepRecord, "action" | "assistantMessage" | "toolCalls">;
 
 type StepRow = {
   stepIndex: number;
@@ -4565,6 +4565,7 @@ function attemptReceipt(step: WorkflowStepRecord): StoredAttemptReceipt {
   return {
     ...(step.action === undefined ? {} : { action: step.action }),
     ...(step.assistantMessage === undefined ? {} : { assistantMessage: step.assistantMessage }),
+    ...(step.toolCalls === undefined ? {} : { toolCalls: step.toolCalls }),
   };
 }
 
@@ -5148,7 +5149,7 @@ function snapshotNode(
     if (node.model !== undefined) common.model = node.model;
     if (node.session !== undefined) common.session = node.session;
     if (node.remote !== undefined) common.remote = structuredClone(node.remote);
-    if (node.maxToolCalls !== undefined) common.maxToolCalls = node.maxToolCalls;
+    if (typeof node.maxToolCalls === "number") common.maxToolCalls = node.maxToolCalls;
   }
   if (node.nodeType === "compute" && node.settingsRoute === true) {
     common.settingsRoute = true;

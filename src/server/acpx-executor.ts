@@ -388,6 +388,13 @@ export class AcpxSessionHost {
     await fs.promises.rename(next, this.stepFile);
   }
 
+  /** Allowed calls of a step: the mod leaves one file per call beside the step file. */
+  async countCalls(attemptId: string): Promise<number> {
+    const prefix = `${path.basename(this.stepFile)}.${attemptId}.call-`;
+    const names = await fs.promises.readdir(path.dirname(this.stepFile));
+    return names.filter((name) => name.startsWith(prefix)).length;
+  }
+
   /** Wait for the session to be free and hold it; a shared session runs one step's turns at a time. */
   async lock(signal: AbortSignal): Promise<() => void> {
     const previous = this.tail;
@@ -703,7 +710,14 @@ class AcpxStep {
     for (let reminders = 0; ; reminders++) {
       this.assertOpen();
       const submitted = await this.runTurn(runtime, handle, text);
-      if (submitted !== undefined) return { output: submitted.value };
+      if (submitted !== undefined) {
+        return {
+          output: submitted.value,
+          ...(sessionKey === undefined
+            ? {}
+            : { toolCalls: await host.countCalls(contract.attemptId) }),
+        };
+      }
       if (reminders >= MAX_SUBMISSION_REMINDERS) {
         this.unsubmitted = true;
         throw this.missingSubmission();

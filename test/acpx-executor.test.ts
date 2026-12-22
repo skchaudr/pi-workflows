@@ -12,6 +12,7 @@ import type {
   AcpRuntimeTurnResult,
 } from "acpx/runtime";
 import { describe, expect, it, vi } from "vitest";
+import { callMarkPath } from "../claude-mods/step-budget/hooks/budget.js";
 import {
   AcpxSessionPool,
   AcpxStepExecutor,
@@ -1325,6 +1326,31 @@ describe("shared Claude sessions", () => {
       },
       { attemptId: "att-build", allowedTools: ["Read", "Edit"] },
     ]);
+    await sessions.close();
+  });
+
+  it("reports the calls the mod allowed in each step, and only that step's", async () => {
+    const marks = async (attemptId: string, calls: number) => {
+      const stepFile = factory.mock.calls[0]![0].stepFile!;
+      for (let n = 1; n <= calls; n++) {
+        await fs.promises.writeFile(callMarkPath(stepFile, attemptId, n), "");
+      }
+    };
+    const first = stepRequest("first", session, ["Read"]);
+    const second = stepRequest("second", session, ["Read"]);
+    const { executor, factory, sessions } = await sharedSetup([
+      async (call) => {
+        await marks("att-first", 3);
+        await call(first.submit({ ok: 1 }));
+      },
+      async (call) => {
+        await marks("att-second", 1);
+        await call(second.submit({ ok: 2 }));
+      },
+    ]);
+    const signal = new AbortController().signal;
+    expect(await executor.runAgentStep(first.request, signal)).toMatchObject({ toolCalls: 3 });
+    expect(await executor.runAgentStep(second.request, signal)).toMatchObject({ toolCalls: 1 });
     await sessions.close();
   });
 

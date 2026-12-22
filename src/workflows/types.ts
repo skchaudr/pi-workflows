@@ -178,8 +178,10 @@ type AgentNodeBase = WorkflowNodeCommon & {
    * Most tool calls the step may make, the workflow tool not counted. The executor allows or rejects
    * each call before it runs and rejects every call past this number. Required on agents whose
    * harness asks the step about each call (`agy`); refused on the others, which cannot count.
+   * A function gives the number when the step starts, from earlier steps' outputs: a budget a person
+   * approved, less the `toolCalls` those steps already used.
    */
-  maxToolCalls?: number;
+  maxToolCalls?: number | ((context: WorkflowNodeContext) => number);
   prompt: (context: WorkflowNodeContext) => MaybePromise<string>;
 };
 
@@ -659,6 +661,8 @@ export type WorkflowStepRecord = {
   action?: WorkflowActionReceipt;
   /** Receipt for a visible assistant-message completion. */
   assistantMessage?: AssistantMessageReceipt;
+  /** Tool calls a completed step of a shared Claude session made; refused calls are not counted. */
+  toolCalls?: number;
   /** For agent steps recorded inside a Pi conversation. */
   conversation?: ConversationRange;
   /** Fixed settings scope used by this attempt. */
@@ -953,6 +957,8 @@ export type AgentStepSubmission = {
   output: unknown;
   /** Receipt for a visible assistant response. */
   assistantMessage?: AssistantMessageReceipt;
+  /** Tool calls the step made, when the executor counts them. */
+  toolCalls?: number;
   /**
    * The Pi conversation slice this step produced, when the executor records
    * one. Persisted verbatim into the step record and terminal node event.

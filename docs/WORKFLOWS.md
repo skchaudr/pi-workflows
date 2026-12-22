@@ -346,6 +346,10 @@ agent({
   keeps what an earlier one learned. A step without `session` starts a fresh one. Each step keeps
   its own `allowedTools`, `maxToolCalls` and `model`. `session` needs `agent: "claude"` and is
   refused with `remote`. See [CLAUDE_HARNESS.md](CLAUDE_HARNESS.md#shared-sessions).
+- **A limit set during the run.** `maxToolCalls` can be a function of the step's context, called
+  when the step starts: `maxToolCalls: ({ outputs }) => outputs.grant.calls`. Completed steps of a
+  shared session record how many calls they made as `toolCalls` in `state.steps`, so a loop can
+  subtract what is already used. A result below 1 fails the step: route elsewhere before that.
 - **Running the agent on another Mac: `remote`.** A `claude` step can run its agent on another
   machine over ssh while the run graph, human gates and the one `pi-workflows` server stay here:
 

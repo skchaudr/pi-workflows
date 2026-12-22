@@ -84,6 +84,7 @@ type NodeExecution = {
   promptText: string | null;
   action?: WorkflowActionReceipt;
   assistantMessage?: AssistantMessageReceipt;
+  toolCalls?: number;
   conversation?: ConversationRange;
 };
 
@@ -805,6 +806,9 @@ export class WorkflowEngine {
       ...(attempt.execution?.assistantMessage !== undefined
         ? { assistantMessage: attempt.execution.assistantMessage }
         : {}),
+      ...(attempt.execution?.toolCalls !== undefined
+        ? { toolCalls: attempt.execution.toolCalls }
+        : {}),
       ...(attempt.execution?.conversation !== undefined
         ? { conversation: attempt.execution.conversation }
         : {}),
@@ -1323,6 +1327,7 @@ export class WorkflowEngine {
         "This executor cannot enforce the agent tool allowlist; use an origin Pi session",
       );
     }
+    const maxToolCalls = stepToolCallLimit(node, nodeId, context);
     const authoredPrompt = await node.prompt(context);
     const basePrompt = appendLiveControlInstructions(authoredPrompt, workflow, nodeId, context);
     if (signal.aborted) {
@@ -1339,7 +1344,7 @@ export class WorkflowEngine {
       attemptId,
       completion: assistant === undefined ? "submit" : "assistant",
       ...(node.allowedTools === undefined ? {} : { allowedTools: [...node.allowedTools] }),
-      ...(node.maxToolCalls === undefined ? {} : { maxToolCalls: node.maxToolCalls }),
+      ...(maxToolCalls === undefined ? {} : { maxToolCalls }),
       ...(typeof node.expectedOutput === "string" ? { expectedOutput: node.expectedOutput } : {}),
       ...(assistant?.maxChars !== undefined ? { maxOutputChars: assistant.maxChars } : {}),
     };
@@ -1381,6 +1386,7 @@ export class WorkflowEngine {
       ...(submission.assistantMessage !== undefined
         ? { assistantMessage: submission.assistantMessage }
         : {}),
+      ...(submission.toolCalls !== undefined ? { toolCalls: submission.toolCalls } : {}),
       ...(submission.conversation !== undefined ? { conversation: submission.conversation } : {}),
     };
   }
@@ -1848,6 +1854,22 @@ function sharedSession(
     for (const tool of node.allowedTools ?? []) allowedTools.add(tool);
   }
   return { name, allowedTools: [...allowedTools] };
+}
+
+/** The step's tool-call limit; one worked out from earlier steps is checked here, as a fixed one is at load. */
+function stepToolCallLimit(
+  node: AgentNodeDefinition,
+  nodeId: string,
+  context: WorkflowNodeContext,
+): number | undefined {
+  if (typeof node.maxToolCalls !== "function") return node.maxToolCalls;
+  const limit = node.maxToolCalls(context);
+  if (!Number.isSafeInteger(limit) || limit < 1) {
+    throw new Error(
+      `node ${nodeId} maxToolCalls returned ${String(limit)}, but it must be a positive whole number`,
+    );
+  }
+  return limit;
 }
 
 function assistantMessageConfig(node: AgentNodeDefinition): AssistantMessageOutput | undefined {

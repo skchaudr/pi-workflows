@@ -465,6 +465,7 @@ function wrapNode(
   };
   switch (node.nodeType) {
     case "agent": {
+      const { maxToolCalls } = node;
       const agentCommon = {
         ...common,
         ...(node.allowedTools === undefined ? {} : { allowedTools: [...node.allowedTools] }),
@@ -472,7 +473,14 @@ function wrapNode(
         ...(node.model === undefined ? {} : { model: node.model }),
         ...(node.session === undefined ? {} : { session: node.session }),
         ...(node.remote === undefined ? {} : { remote: structuredClone(node.remote) }),
-        ...(node.maxToolCalls === undefined ? {} : { maxToolCalls: node.maxToolCalls }),
+        ...(maxToolCalls === undefined
+          ? {}
+          : {
+              maxToolCalls:
+                typeof maxToolCalls === "function"
+                  ? (context: WorkflowNodeContext) => maxToolCalls(project(context))
+                  : maxToolCalls,
+            }),
       };
       const prompt = (context: WorkflowNodeContext) => node.prompt(project(context));
       if (typeof node.expectedOutput === "object") {

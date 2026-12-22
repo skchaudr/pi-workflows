@@ -2,6 +2,7 @@ import { atom, update } from "claude-code";
 import type { Register } from "claude-code";
 import type { Budget } from "../types";
 import {
+  callMarkPath,
   countCall,
   decideCall,
   decideStepCall,
@@ -38,6 +39,9 @@ export const register: Register = (on) => {
       const { calls } = await update($, budget, (cur) => countCall(cur, limits.attemptId));
       const decision = decideStepCall(e.tool, limits, calls - 1);
       if (!decision.allow) return { deny: decision.deny };
+      // One file per allowed call: the executor counts them when the step ends. A failed write
+      // refuses the call, so none goes uncounted.
+      await $.fs.write(callMarkPath(stepFile, limits.attemptId, calls), "");
       return next(e);
     }
 

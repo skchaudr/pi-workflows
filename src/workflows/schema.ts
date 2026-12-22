@@ -132,6 +132,7 @@ function assertValidRemote(node: AgentNodeDefinition, nodeId: string): void {
 function assertValidAgentRouting(node: AgentNodeDefinition, nodeId: string): void {
   if (
     node.maxToolCalls !== undefined &&
+    typeof node.maxToolCalls !== "function" &&
     (!Number.isSafeInteger(node.maxToolCalls) || node.maxToolCalls < 1)
   ) {
     fail(`node ${nodeId} maxToolCalls must be a positive whole number`);

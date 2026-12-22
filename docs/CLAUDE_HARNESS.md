@@ -70,7 +70,8 @@ A Claude step with `session: "<name>"` runs in a Claude Code session shared by e
 - refuses any tool not in the step's `allowedTools` (an entry such as `Bash(git status:*)` allows `Bash`), without counting it;
 - counts calls per `attemptId`, so the count starts again for each step and each retry, and refuses calls past `maxToolCalls` with the same wording as a fresh session;
 - never refuses or counts `mcp__workflow__workflow` and `ToolSearch`;
-- refuses every other call if the file cannot be read.
+- refuses every other call if the file cannot be read;
+- leaves one empty file per allowed call beside the step file. The executor counts them when the step ends and saves the total as `toolCalls` on the step record. If the file cannot be written, the call is refused.
 
 Fresh-session steps keep the environment variable and are unchanged.
 
