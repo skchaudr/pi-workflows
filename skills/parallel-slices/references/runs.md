@@ -19,6 +19,7 @@ For standalone runs, sizes are in tokens unless otherwise marked. "In per slice"
 | 2026-11-27 | grok-build · same tasks file, `run2`                                                                       | `gemini-4-neon` medium; gate packet high | 4 (timeouts 1000 s, 1500 s high)                           | 29.9k–47.4k               | 29.8k–70.9k out; 229–494 s                                | none (quota)    | Antigravity Google AI Pro quota           | all whole, 0 tool calls; 30 edits matched once; 3 packets integrated by a Sonnet 5.5 tab after 3 fix rounds (8 missing test-literal fields, 2 test updates); installed                                         |
 | 2026-12-02 | GDAD · `slices/v0-foundation.py` · `slices acp`                                                            | `gemini-4-neon` medium (ACP)             | 1 pilot + 20 (pilot resent by mistake)                     | 2.7k–6.4k                 | 1.6–25.3 KB returns (64–731 lines, 7,968 total); 31–128 s | none (quota)    | 5h quota about 12% used per batch reading | all whole, 0 tool calls; one file per slice, blind impl/test pairs; 166/166 tests passed on first integration, no fixes; integrated by the lead                                                                |
 | 2026-12-15 | [Grok ACPX](../../../docs/WORKFLOW_PRECEDENTS.md#ten-slices-from-scout-to-live-review) · PIW `build-slice` | `claude-fable-5-2`                       | 1 pilot + 9 more (2 smokes excluded)                       | 3,528–24,332 packet bytes | 4,910–37,616 bytes (155–1,227 lines)                      | subscription    | Claude Max usage unmeasured               | 0 project tool calls. 10/10 at planned paths, all in use at `7ad3cd36`. 5,108/5,167 lines (98.9%) retained, 4/10 files byte-identical. Three additional integration files totaled 3,138 lines including tests. |
+| 2026-12-22 | [Workflow hub](../examples/workflow-hub/README.md) · PIW `build-hub-slice` | `sonnet` | 9 | not measured | 3,600 lines in total | subscription | not measured | All 9 placed without a conflict; 97 lines (about 3%) replaced and 465 added at integration, which took 42 min and 13 rebuilds. Landed as grok-build `cdfa84be`, then two rounds of fixes. |
 
 Those four working runners (`acpx-repair.py` imports `acpx-mode.py`) each carried a copy of one engine, from `~/.config/nvim/templates/parallel-slices-with-context.py`, with a 32 KB per-file context cap, `max_tokens` 32k–64k and no thinking setting. Because each copy could be edited, the 2026-11-21 runner dropped the cap. From 2026-11-21 the only engine is this skill's `scripts/slices.py`, and tasks files hold data only.
 
@@ -32,3 +33,12 @@ At least 8x the per-slice ceiling above. Each cause broke a rule in the skill:
 - **Reviewer told not to look.** The review brief said "Do not suggest trimming context" and asked nothing about cost, so a 37-finding review said nothing about the largest problem.
 - **Reviewed redesign skipped.** The reviewer said one slice should be dropped or its seam designed first; it was redesigned and sent without a second review.
 - **Pilot dropped.** A one-slice pilot was recommended for three reasons. When the user challenged one, all three were dropped, and the two left standing (an unwired wire format, the 64k output cap) were the ones that failed.
+
+## What went wrong on 2026-12-22
+
+The builders' code held up; the steps around it did not. Details and line counts are in the [workflow hub run](../examples/workflow-hub/README.md).
+
+- **Unreviewed design step.** The lead merged the scouts' answers and wrote the signatures by hand, between two workflows. Gaps there reached the builders.
+- **Known gaps passed downstream.** Builders said what they could not see. The integrator was told to fix it instead of the builders getting it.
+- **No limit on rebuilds.** 13 rebuilds of nearly 3 minutes each, for about 560 changed lines.
+- **Reviewer without the program.** It could only read, passed the change in 67 seconds, and no step acted on its five notes.
