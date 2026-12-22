@@ -11,7 +11,7 @@ repairs; only the review is fresh.
 
 | Step | Kind | Tools | Budget | Next |
 | :--- | :--- | :--- | ---: | :--- |
-| scout | work | Read, Grep, Glob | 15 | build. Submits file:line facts, verbatim regions, plan, test filters |
+| scout | work | Read, `Bash(ssh sab-air gortex:*)` | 15 | build. Submits file:line facts, line ranges (the workflow reads them from disk and rejects bad ones back to the scout), plan, test filters. Needs the Gortex daemon on sab-air tracking `~/repos/grok-build` at the run's commit |
 | build | work | none | | apply. Unified diff against HEAD, only under `crates/codegen/xai-grok-pager/` |
 | apply | action | `git apply --recount --intent-to-add` | | integrate if ok; else apply_failed |
 | apply_failed | compute | | | back to the step that wrote the diff (build or repair_generate); 3 failed applies in the run end it |

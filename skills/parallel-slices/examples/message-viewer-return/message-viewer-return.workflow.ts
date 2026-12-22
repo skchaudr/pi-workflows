@@ -22,7 +22,7 @@ import {
  *
  * Shape (every Claude step is sonnet; `work` is one shared session, `review` is fresh):
  *
- *   scout     work   Read Grep Glob, 15 calls: file:line facts, verbatim regions, change plan
+ *   scout     work   Read + Gortex on sab-air, 15 calls: file:line facts, line ranges (read from disk), change plan
  *   build     work   no tools: the change as a unified diff against HEAD
  *   apply            git apply the diff; ok -> integrate, failure -> apply_failed                   (action)
  *   apply_failed     counts failed applies; back to the step that wrote the diff, 3 failures end the run
@@ -143,6 +143,28 @@ function checkDiff(output: unknown): { diff: string; summary: string } {
   return { diff, summary: output.summary.trim() };
 }
 
+const GORTEX_INDEX = "/Users/sab-mini/repos/grok-build";
+
+/** A scouted line range, read from disk; a bad range is rejected back to the scout with the reason. */
+function readRegion(rel: string, startLine: number, endLine: number) {
+  if (path.isAbsolute(rel) || rel.split(/[\\/]/).includes("..") || !rel.startsWith(`${CRATE}/`)) {
+    return fail(`region ${rel}: give a path under ${CRATE}/, relative to the repository root`);
+  }
+  const file = path.join(process.cwd(), rel);
+  if (!fs.existsSync(file) || !fs.statSync(file).isFile()) return fail(`region ${rel}: no such file`);
+  const lines = fs.readFileSync(file, "utf8").split(/\r?\n/);
+  if (lines.at(-1) === "") lines.pop();
+  if (startLine < 1 || endLine < startLine || endLine > lines.length) {
+    return fail(`region ${rel}:${startLine}-${endLine}: out of range (the file has ${lines.length} lines)`);
+  }
+  return { path: rel, startLine, endLine, text: lines.slice(startLine - 1, endLine).join("\n") };
+}
+
+const regionsText = (scout: unknown) =>
+  ((scout as { regions: Array<{ path: string; startLine: number; endLine: number; text: string }> }).regions ?? [])
+    .map((r) => `### ${r.path}:${r.startLine}-${r.endLine}\n\`\`\`\n${r.text}\n\`\`\``)
+    .join("\n\n");
+
 const DIFF_RULES = [
   "Return it as a unified git diff against HEAD, applied later with `git apply --recount`:",
   "- headers `diff --git a/<path> b/<path>`, `--- a/<path>`, `+++ b/<path>`, then `@@ -l,n +l,n @@` hunks;",
@@ -163,7 +185,7 @@ export default defineWorkflow({
       agent: "claude",
       model: MODEL,
       session: "work",
-      allowedTools: ["Read", "Grep", "Glob"],
+      allowedTools: ["Read", "Bash(ssh sab-air gortex:*)"],
       maxToolCalls: 15,
       timeoutMs: 10 * 60_000,
       prompt: () =>
@@ -175,30 +197,30 @@ export default defineWorkflow({
           "2. the Enter / Esc / Tab handling between the prompt editor and the conversation: where Enter in the viewer hands focus to the prompt, and where Tab from the prompt lands on block selection;",
           "3. where the viewer's message and cursor state lives, or where it is dropped when focus leaves.",
           "",
-          "Spend your calls on Grep first, then Read line ranges around what it finds; never read a whole file. The next steps in this same",
-          "session will have NO tools for writing the change: a no-tool step writes the diff from what you read. So your submission must",
-          "carry, verbatim, every region the change will touch, with enough lines around it for a diff hunk to match.",
-          "Submit a short change plan, naming the structs/functions to change and where a test belongs, and the cargo test filters",
-          "(module path fragments) that cover the touched modules.",
+          `Locate code with the Gortex code graph, which indexes this repository at the same commit on sab-air (${GORTEX_INDEX}):`,
+          `  ssh sab-air gortex explore --index ${GORTEX_INDEX} --format json "<what you are looking for>"`,
+          `  ssh sab-air gortex call search --index ${GORTEX_INDEX} --arg query=<symbol>`,
+          "Paths it returns are under that folder; the same path relative to the repository root is the file here. Then Read only the",
+          "line ranges you need on this machine; never read a whole file.",
+          "",
+          "The next steps in this same session have NO tools: a no-tool step writes the diff. Submit as `regions` every line range the change",
+          "will touch, with enough lines around it for a diff hunk to match; the workflow reads those lines from disk and hands them to the",
+          "next step verbatim, so give ranges, not text. Submit a short change plan, naming the structs/functions to change and where a test",
+          "belongs, and the cargo test filters (module path fragments) that cover the touched modules.",
         ].join("\n"),
-      expectedOutput: `{ "facts": [{ "path": "...", "line": 0, "fact": "what is there" }], "regions": [{ "path": "...", "startLine": 0, "endLine": 0, "text": "verbatim lines" }], "plan": ["step"], "testFilters": ["module::path fragment"] }`,
+      expectedOutput: `{ "facts": [{ "path": "...", "line": 0, "fact": "what is there" }], "regions": [{ "path": "${CRATE}/src/...", "startLine": 0, "endLine": 0 }], "plan": ["step"], "testFilters": ["module::path fragment"] }`,
       validate: (output) => {
         if (!isRecord(output)) return fail("submit an object");
         const { facts, regions, plan, testFilters } = output;
         if (!list(facts) || !facts.every((f) => isRecord(f) && text(f.path) && Number.isInteger(f.line) && text(f.fact))) {
           fail("facts must be a nonempty list of { path, line, fact }");
         }
-        if (
-          !list(regions) ||
-          !regions.every(
-            (r) => isRecord(r) && text(r.path) && Number.isInteger(r.startLine) && Number.isInteger(r.endLine) && text(r.text),
-          )
-        ) {
-          fail("regions must be a nonempty list of { path, startLine, endLine, text } with the verbatim source lines");
+        if (!list(regions) || !regions.every((r) => isRecord(r) && text(r.path) && Number.isInteger(r.startLine) && Number.isInteger(r.endLine))) {
+          fail("regions must be a nonempty list of { path, startLine, endLine }");
         }
         if (!list(plan) || !plan.every(text)) fail("plan must be a nonempty list of steps");
         if (!list(testFilters) || !testFilters.every(text)) fail("testFilters must be a nonempty list of test name filters");
-        return { facts, regions, plan, testFilters };
+        return { facts, regions: (regions as Dict[]).map((r) => readRegion(String(r.path), Number(r.startLine), Number(r.endLine))), plan, testFilters };
       },
     }),
 
@@ -211,7 +233,9 @@ export default defineWorkflow({
       prompt: ({ outputs }) => {
         const prior = outputs.apply as { ok?: boolean; error?: string } | undefined;
         return [
-          "You have no tools in this step. Write the change from your plan and the regions you read in the scout step.",
+          "You have no tools in this step. Write the change from your plan and these regions, read from disk just now:",
+          "",
+          regionsText(outputs.scout),
           "",
           CHANGE,
           "",
@@ -457,7 +481,9 @@ export default defineWorkflow({
         [
           "No tools in this step. The files your earlier diff touched have been put back to HEAD: nothing of that diff or of the integrator's edits to those files is in them any more.",
           "Write the whole change again as one new diff against HEAD, folding in what the review found and what the integrator fixed by hand",
-          "(you have both in this session). Use the regions you read in the scout step.",
+          "(you have both in this session). The regions as they are at HEAD:",
+          "",
+          regionsText(outputs.scout),
           "",
           "Review findings:",
           JSON.stringify((outputs.review as { findings: unknown }).findings, null, 2),
