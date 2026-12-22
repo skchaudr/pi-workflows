@@ -71,7 +71,7 @@ A Claude step with `session: "<name>"` runs in a Claude Code session shared by e
 - counts calls per `attemptId`, so the count starts again for each step and each retry, and refuses calls past `maxToolCalls` with the same wording as a fresh session;
 - never refuses or counts `mcp__workflow__workflow` and `ToolSearch`;
 - refuses every other call if the file cannot be read;
-- leaves one empty file per allowed call beside the step file. The executor counts them when the step ends and saves the total as `toolCalls` on the step record. If the file cannot be written, the call is refused.
+- leaves an empty file beside the step file for each allowed call, named with the running count. When the step ends the executor saves the highest number as `toolCalls` on the step record. A write that fails does not stop the call; the next one makes the count right again.
 
 Fresh-session steps keep the environment variable and are unchanged.
 

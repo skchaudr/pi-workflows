@@ -1333,6 +1333,8 @@ describe("shared Claude sessions", () => {
     const marks = async (attemptId: string, calls: number) => {
       const stepFile = factory.mock.calls[0]![0].stepFile!;
       for (let n = 1; n <= calls; n++) {
+        // The second write failed; the count is still right.
+        if (n === 2) continue;
         await fs.promises.writeFile(callMarkPath(stepFile, attemptId, n), "");
       }
     };
