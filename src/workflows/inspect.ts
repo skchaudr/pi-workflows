@@ -109,7 +109,11 @@ export type EnforcementInventory = {
   terminals: string[];
 };
 
-export type RegistryCheckStatus = "CHECKED (PASS)" | "CHECKED (FAIL)" | "NOT CHECKED";
+export type RegistryCheckStatus =
+  | "CHECKED (PASS)"
+  | "CHECKED (FAIL)"
+  | "NOT CHECKED"
+  | "NOT APPLICABLE";
 
 export type RegistryCheckEntry = {
   id: string;
@@ -443,10 +447,13 @@ export function inspectWorkflow(
     terminals: paths.terminalNodes,
   };
 
-  const registry = buildRegistryScoreboard(findings, options.probe);
+  const probePlan = buildProbePlan(executable, callbacksByNode);
+  const registry = buildRegistryScoreboard(executable, findings, probePlan, options.probe);
   const blockers = findings.filter((f) => f.severity === "error");
+  const applicableCount = registry.filter((r) => r.status !== "NOT APPLICABLE").length;
   const notRunCount = registry.filter((r) => r.status === "NOT CHECKED").length;
-  const suggestedProbeNodes = suggestSafeProbeNodes(executable);
+  const notApplicableCount = registry.length - applicableCount;
+  const suggestedProbeNodes = probePlan.suggestedNodes;
 
   let verdict: InspectionVerdict;
   let verdictDetail: string;
@@ -455,18 +462,22 @@ export function inspectWorkflow(
     const first = blockers[0]?.message ?? "blocking finding(s)";
     const extra = blockers.length > 1 ? ` (+${blockers.length - 1} more)` : "";
     const uncheckedNote =
-      notRunCount > 0 ? ` | ${notRunCount} of ${registry.length} checks not run` : "";
+      notRunCount > 0 ? ` | ${notRunCount} of ${applicableCount} applicable checks not run` : "";
     verdictDetail = `${first}${extra}${uncheckedNote}`;
   } else if (notRunCount > 0) {
     verdict = "INCOMPLETE";
-    const runHint =
-      suggestedProbeNodes.length > 0
-        ? `run with --run ${suggestedProbeNodes.join(",")} --input '{...}'`
-        : `run with --run <nodes> --input '{...}'`;
-    verdictDetail = `${notRunCount} of ${registry.length} known-failure checks NOT RUN (${runHint})`;
+    const runHint = formatProbeRunHint(
+      executable,
+      suggestedProbeNodes,
+      probePlan.suggestedUsesInput,
+    );
+    verdictDetail = `${notRunCount} of ${applicableCount} applicable checks NOT RUN (${runHint})`;
   } else {
     verdict = "NO BLOCKERS DETECTED";
-    verdictDetail = `all ${registry.length} known-failure checks passed`;
+    verdictDetail =
+      notApplicableCount > 0
+        ? `all ${applicableCount} applicable check(s) passed (${notApplicableCount} not applicable)`
+        : `all ${applicableCount} known-failure checks passed`;
   }
 
   return {
@@ -744,70 +755,177 @@ function appendProbeFindings(probe: ProbeReport, findings: InspectionFinding[]):
   }
 }
 
+function formatProbeRunHint(
+  workflow: WorkflowDefinition,
+  suggestedNodes: string[],
+  usesInput: boolean,
+): string {
+  const needsInput = typeof workflow.input === "function" || usesInput;
+  if (suggestedNodes.length > 0 && needsInput) {
+    return `run with --run ${suggestedNodes.join(",")} --input '{...}'`;
+  }
+  if (suggestedNodes.length > 0) {
+    return `run with --run ${suggestedNodes.join(",")}`;
+  }
+  if (needsInput) {
+    return `run with --input '{...}'`;
+  }
+  return "run with --run <nodes>";
+}
+
+function formatBlockedProbeReason(label: string, blocked: ProbeCandidateBlocked[]): string {
+  const nodes = blocked.map((b) => b.nodeId).join(", ");
+  const deps = [...new Set(blocked.flatMap((b) => b.missingDeps))].sort().join(", ");
+  return `${label} [${nodes}] require upstream outputs (${deps}) not available to --run`;
+}
+
 function buildRegistryScoreboard(
+  workflow: WorkflowDefinition,
   findings: InspectionFinding[],
+  probePlan: ProbePlan,
   probe?: ProbeReport,
 ): RegistryCheckEntry[] {
   const hasCode = (code: InspectionFindingCode) => findings.some((f) => f.code === code);
   const probeRan = probe !== undefined;
-  const ranBrowser = probe?.steps.some((s) => /browser|playwright|visual|page/i.test(s.nodeId));
-  const browserStep = probe?.steps.find((s) => /browser|playwright|visual|page/i.test(s.nodeId));
-  const ranAction = probe?.steps.some((s) => s.nodeId !== "prepare");
+  const hasInputParser = typeof workflow.input === "function";
+  const probedStepsById = new Map<string, ProbeStepReport>();
+  for (const step of probe?.steps ?? []) {
+    probedStepsById.set(step.nodeId, step);
+  }
+
+  const ranCheckSteps = probePlan.probeableCheckNodes
+    .map((id) => probedStepsById.get(id))
+    .filter((s): s is ProbeStepReport => s !== undefined);
+  const ranWorktreeSteps = probePlan.probeableWorktreeNodes
+    .map((id) => probedStepsById.get(id))
+    .filter((s): s is ProbeStepReport => s !== undefined);
+  const ranBrowserSteps = probePlan.probeableBrowserNodes
+    .map((id) => probedStepsById.get(id))
+    .filter((s): s is ProbeStepReport => s !== undefined);
+
+  const checkRunHint = formatProbeRunHint(
+    workflow,
+    probePlan.suggestedCheckNodes,
+    probePlan.checkUsesInput,
+  );
+  const worktreeRunHint = formatProbeRunHint(
+    workflow,
+    probePlan.suggestedWorktreeNodes,
+    probePlan.worktreeUsesInput,
+  );
+  const browserRunHint = formatProbeRunHint(
+    workflow,
+    probePlan.suggestedBrowserNodes,
+    probePlan.browserUsesInput,
+  );
+
+  // F-028: Input parser
+  const inputStatus: RegistryCheckStatus = probeRan
+    ? probe.inputValid
+      ? "CHECKED (PASS)"
+      : "CHECKED (FAIL)"
+    : hasInputParser
+      ? "NOT CHECKED"
+      : "NOT APPLICABLE";
+  const inputDetail = probeRan
+    ? probe.inputValid
+      ? "input parser accepted launch payload"
+      : (probe.inputError ?? "input rejected")
+    : hasInputParser
+      ? `pass ${formatProbeRunHint(workflow, probePlan.suggestedNodes, true).replace(/^run with /, "")} to check`
+      : "workflow declares no input() parser";
+
+  // F-035: Base check/gate action
+  let baseCheckStatus: RegistryCheckStatus;
+  let baseCheckDetail: string;
+  if (probePlan.probeableCheckNodes.length === 0) {
+    baseCheckStatus = "NOT APPLICABLE";
+    baseCheckDetail =
+      probePlan.blockedCheckNodes.length > 0
+        ? formatBlockedProbeReason("check node(s)", probePlan.blockedCheckNodes)
+        : "workflow has no check/gate action nodes";
+  } else if (ranCheckSteps.length === 0) {
+    baseCheckStatus = "NOT CHECKED";
+    baseCheckDetail = `${checkRunHint} on untouched base`;
+  } else if (ranCheckSteps.some((s) => s.outcome === "failed")) {
+    baseCheckStatus = "CHECKED (FAIL)";
+    baseCheckDetail = "probe reported failure(s) on target checkout";
+  } else {
+    baseCheckStatus = "CHECKED (PASS)";
+    baseCheckDetail = `probed check node(s) passed (${ranCheckSteps.map((s) => s.nodeId).join(", ")})`;
+  }
+
+  // F-037: Worktree action self-collision
+  let worktreeStatus: RegistryCheckStatus;
+  let worktreeDetail: string;
+  if (probePlan.probeableWorktreeNodes.length === 0) {
+    worktreeStatus = "NOT APPLICABLE";
+    worktreeDetail =
+      probePlan.blockedWorktreeNodes.length > 0
+        ? formatBlockedProbeReason("worktree action(s)", probePlan.blockedWorktreeNodes)
+        : "workflow has no worktree/checkout action nodes";
+  } else if (ranWorktreeSteps.length === 0) {
+    worktreeStatus = "NOT CHECKED";
+    worktreeDetail = worktreeRunHint;
+  } else if (ranWorktreeSteps.some((s) => s.outcome === "failed")) {
+    worktreeStatus = "CHECKED (FAIL)";
+    worktreeDetail = "probe reported failure(s) on target checkout";
+  } else {
+    worktreeStatus = "CHECKED (PASS)";
+    worktreeDetail = `executed worktree action(s) (${ranWorktreeSteps.map((s) => s.nodeId).join(", ")})`;
+  }
+
+  // F-038/F-040: Browser / verification script on served page
+  let browserStatus: RegistryCheckStatus;
+  let browserDetail: string;
+  if (probePlan.probeableBrowserNodes.length === 0) {
+    browserStatus = "NOT APPLICABLE";
+    browserDetail =
+      probePlan.blockedBrowserNodes.length > 0
+        ? formatBlockedProbeReason("browser node(s)", probePlan.blockedBrowserNodes)
+        : "workflow has no browser verification action";
+  } else if (ranBrowserSteps.length === 0) {
+    browserStatus = "NOT CHECKED";
+    browserDetail = `${browserRunHint} against built target`;
+  } else {
+    const failedBrowser = ranBrowserSteps.find((s) => s.outcome === "failed");
+    if (failedBrowser) {
+      browserStatus = "CHECKED (FAIL)";
+      browserDetail = failedBrowser.error ?? `browser node "${failedBrowser.nodeId}" failed`;
+    } else {
+      browserStatus = "CHECKED (PASS)";
+      browserDetail = `node "${ranBrowserSteps[0]?.nodeId}" passed`;
+    }
+  }
 
   return [
     {
       id: "F-028",
       class: "DRY-RUN",
       title: "Workflow input parser accepts launch input",
-      status: !probeRan ? "NOT CHECKED" : probe.inputValid ? "CHECKED (PASS)" : "CHECKED (FAIL)",
-      detail: !probeRan
-        ? "pass --run <nodes> --input <json> to check"
-        : probe.inputValid
-          ? "input parser accepted launch payload"
-          : (probe.inputError ?? "input rejected"),
+      status: inputStatus,
+      detail: inputDetail,
     },
     {
       id: "F-035",
       class: "BASE-RUN",
       title: "Gate/check passes on untouched base commit",
-      status: !ranAction
-        ? "NOT CHECKED"
-        : hasCode("probe-check-failures") || hasCode("probe-node-failed")
-          ? "CHECKED (FAIL)"
-          : "CHECKED (PASS)",
-      detail: !ranAction
-        ? 'pass --run prepare,check --input \'{"repo":"..."}\' on untouched base'
-        : hasCode("probe-check-failures") || hasCode("probe-node-failed")
-          ? "probe reported failure(s) on target checkout"
-          : "probed check nodes passed",
+      status: baseCheckStatus,
+      detail: baseCheckDetail,
     },
     {
       id: "F-037",
       class: "BASE-RUN",
       title: "Worktree actions run without self-collision (e.g. lint + build)",
-      status: !ranAction
-        ? "NOT CHECKED"
-        : hasCode("probe-check-failures") || hasCode("probe-node-failed")
-          ? "CHECKED (FAIL)"
-          : "CHECKED (PASS)",
-      detail: !ranAction
-        ? 'pass --run prepare,check --input \'{"repo":"..."}\''
-        : "executed real worktree action(s)",
+      status: worktreeStatus,
+      detail: worktreeDetail,
     },
     {
       id: "F-038/F-040",
       class: "REAL-TARGET",
       title: "Browser / verification script passes on real served page",
-      status: !ranBrowser
-        ? "NOT CHECKED"
-        : browserStep?.outcome === "ok"
-          ? "CHECKED (PASS)"
-          : "CHECKED (FAIL)",
-      detail: !ranBrowser
-        ? 'pass --run prepare,check,browser --input \'{"repo":"..."}\' against built target'
-        : browserStep?.outcome === "ok"
-          ? `node "${browserStep.nodeId}" passed`
-          : (browserStep?.error ?? "browser node failed"),
+      status: browserStatus,
+      detail: browserDetail,
     },
     {
       id: "F-041",
@@ -824,9 +942,11 @@ function buildRegistryScoreboard(
         hasCode("bare-return-undefined") ||
         hasCode("probe-json-roundtrip")
           ? "undefined field or bare return detected"
-          : probeRan
+          : probeRan && probe.steps.length > 0
             ? "static scan + live assertJsonSerializable passed"
-            : "static return-object scan passed (pass --run for live round-trip)",
+            : probePlan.suggestedNodes.length > 0
+              ? "static return-object scan passed (pass --run for live round-trip)"
+              : "static return-object scan passed",
     },
   ];
 }
@@ -919,22 +1039,383 @@ function applyCommittedApprovals(
   }
 }
 
-function suggestSafeProbeNodes(workflow: WorkflowDefinition): string[] {
-  const candidates: string[] = [];
-  for (const [nodeId, node] of Object.entries(workflow.nodes)) {
-    if (nodeId === workflow.startAt && node.nodeType === "compute") {
-      candidates.push(nodeId);
-      continue;
-    }
-    if (
-      node.nodeType === "action" &&
-      node.effect?.recovery !== "manual" &&
-      /\b(check|lint|test|verify|browser|playwright|validate)\b/i.test(nodeId)
-    ) {
-      candidates.push(nodeId);
+const BROWSER_ACTION_PATTERN = /browser|playwright|visual|page/i;
+const CHECK_ACTION_PATTERN = /check|lint|test|verify|validate|build|gate/i;
+const WORKTREE_NAME_PATTERN = /worktree|build|lint|compile|typecheck/i;
+const WORKTREE_SOURCE_PATTERN =
+  /\b(worktree|git|npm|pnpm|yarn|cargo|vitest|eslint|oxlint|tsc|repo)\b|\bcwd\s*:/;
+
+type ProbeCandidateBlocked = {
+  nodeId: string;
+  missingDeps: string[];
+};
+
+type ProbePlan = {
+  suggestedNodes: string[];
+  suggestedCheckNodes: string[];
+  suggestedWorktreeNodes: string[];
+  suggestedBrowserNodes: string[];
+  suggestedUsesInput: boolean;
+  checkUsesInput: boolean;
+  worktreeUsesInput: boolean;
+  browserUsesInput: boolean;
+  probeableCheckNodes: string[];
+  blockedCheckNodes: ProbeCandidateBlocked[];
+  probeableWorktreeNodes: string[];
+  blockedWorktreeNodes: ProbeCandidateBlocked[];
+  probeableBrowserNodes: string[];
+  blockedBrowserNodes: ProbeCandidateBlocked[];
+};
+
+function isDeterministicProbeNode(node: WorkflowNodeDefinition): boolean {
+  if (node.nodeType === "compute" || node.nodeType === "notify") return true;
+  if (node.nodeType === "action") return node.effect?.recovery !== "manual";
+  return false;
+}
+
+function isOptionalAccess(source: string, start: number, end: number): boolean {
+  const before = source.slice(Math.max(0, start - 160), start);
+  const after = source.slice(end, Math.min(source.length, end + 80));
+
+  // Direct optional chaining, nullish/logical fallback, short-circuit, ternary, or comparison.
+  if (/^\s*(?:\?\.|\?\?|\|\||&&|\?(?!\.)|[!=]==?)/.test(after)) return true;
+  if (/\btypeof\s+$/.test(before)) return true;
+
+  // Guarded condition: `if (x)` or `Boolean(x)` or `if (!x)` (unless immediately throwing).
+  if (/\bif\s*\(\s*$/.test(before) && /^\s*\)/.test(after)) return true;
+  if (/\bBoolean\s*\(\s*$/.test(before) && /^\s*\)/.test(after)) return true;
+  if (/\bif\s*\(\s*!\s*$/.test(before) && /^\s*\)/.test(after)) {
+    const afterParen = after.replace(/^\s*\)\s*/, "");
+    return !/^(?:\{\s*)?throw\b/.test(afterParen);
+  }
+
+  // RHS of a short-circuit guard on another outputs/results entry in the same statement.
+  const stmtCut = Math.max(
+    before.lastIndexOf(";"),
+    before.lastIndexOf("{"),
+    before.lastIndexOf("}"),
+  );
+  const stmtBefore = before.slice(stmtCut + 1);
+  if (
+    /\b(?:outputs|results)(?:\.[A-Za-z_$][\w$]*|\[\s*(?:"[^"]+"|'[^']+')\s*\])\s*&&/.test(
+      stmtBefore,
+    )
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+function callbackParamList(source: string): string {
+  const parenIdx = source.indexOf("(");
+  if (parenIdx === -1) return "";
+  let depth = 0;
+  for (let i = parenIdx; i < source.length; i += 1) {
+    const ch = source[i];
+    if (ch === "(") depth += 1;
+    else if (ch === ")") {
+      depth -= 1;
+      if (depth === 0) return source.slice(parenIdx + 1, i);
     }
   }
-  return candidates;
+  return "";
+}
+
+function callbackAcceptsContextField(
+  source: string,
+  field: "outputs" | "results" | "input",
+): boolean {
+  const params = callbackParamList(source).trim();
+  if (!params) return false;
+  // Destructured context parameter (`({ outputs, signal }) => ...` or `(shellRes, { outputs }) => ...`).
+  if (params.includes("{")) {
+    return new RegExp(`\\b${field}\\b`).test(params);
+  }
+  // Non-destructured context parameter (`(ctx) => ctx.outputs.foo`).
+  return true;
+}
+
+function nodeReadsInput(
+  nodeId: string,
+  workflow: WorkflowDefinition,
+  callbacksByNode: Map<string, NamedCallback[]>,
+): boolean {
+  const node = workflow.nodes[nodeId];
+  if (!node) return false;
+  const callbacks = callbacksByNode.get(nodeId) ?? extractNodeCallbacks(node);
+  return callbacks.some(({ fn }) => {
+    const source = stripComments(fn.toString());
+    if (!callbackAcceptsContextField(source, "input")) return false;
+    // Match `input` referenced inside the body (after parameter list).
+    const arrowOrBrace = source.search(/=>|\{/);
+    const body = arrowOrBrace === -1 ? source : source.slice(arrowOrBrace);
+    return /\binput\b/.test(body);
+  });
+}
+
+function findAssignedLocalVar(source: string, start: number, end: number): string | undefined {
+  const before = source.slice(Math.max(0, start - 80), start);
+  const after = source.slice(end, Math.min(source.length, end + 16));
+  if (!/^\s*[;,\n}]/.test(after)) return undefined;
+  const assignMatch = before.match(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*$/);
+  return assignMatch?.[1];
+}
+
+function isLocalVarUsedRequired(after: string, varName: string): boolean {
+  const pattern = new RegExp(`\\b${escapeRegExp(varName)}\\b`, "g");
+  for (const match of after.matchAll(pattern)) {
+    const start = match.index ?? 0;
+    const end = start + match[0].length;
+    const prevChar = start > 0 ? after[start - 1] : "";
+    // Ignore property access on another object (`foo.varName`) or object literal key (`{ varName: 1 }`).
+    if (prevChar === ".") continue;
+    if (
+      /^\s*:(?!\s*\/)/.test(after.slice(end, end + 10)) &&
+      /[{\n,]\s*$/.test(after.slice(Math.max(0, start - 20), start))
+    ) {
+      continue;
+    }
+    if (!isOptionalAccess(after, start, end)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function extractRequiredOutputDeps(
+  nodeId: string,
+  callbacks: NamedCallback[],
+  knownNodeIds: Set<string>,
+): string[] {
+  const required = new Set<string>();
+
+  for (const { fn } of callbacks) {
+    const source = stripComments(fn.toString());
+    const acceptsOutputs = callbackAcceptsContextField(source, "outputs");
+    const acceptsResults = callbackAcceptsContextField(source, "results");
+
+    const memberPattern =
+      /\b(outputs|results)(?:\.([A-Za-z_$][\w$]*)|\[\s*(?:"([^"]+)"|'([^']+)')\s*\])/g;
+    for (const match of source.matchAll(memberPattern)) {
+      const container = match[1];
+      if (container === "outputs" && !acceptsOutputs) continue;
+      if (container === "results" && !acceptsResults) continue;
+      const dep = match[2] ?? match[3] ?? match[4];
+      if (!dep || dep === nodeId || !knownNodeIds.has(dep)) continue;
+      const start = match.index ?? 0;
+      const end = start + match[0].length;
+      // Workflow `outputs[id]` / `results[id]` entries are JSON data, never called directly as methods
+      // (avoids colliding local `results.push(...)` with a node named `push`).
+      if (/^\s*\(/.test(source.slice(end, end + 8))) continue;
+      if (isOptionalAccess(source, start, end)) continue;
+
+      const assignedVar = findAssignedLocalVar(source, start, end);
+      if (assignedVar && !isLocalVarUsedRequired(source.slice(end), assignedVar)) {
+        continue;
+      }
+      required.add(dep);
+    }
+
+    if (!acceptsOutputs) continue;
+    const destructPattern = /\b(?:const|let|var)\s*\{([^}]+)\}\s*=\s*outputs\b/g;
+    for (const match of source.matchAll(destructPattern)) {
+      const body = match[1] ?? "";
+      const after = source.slice((match.index ?? 0) + match[0].length);
+      for (const rawEntry of body.split(",")) {
+        const entry = rawEntry.trim();
+        if (!entry || entry.startsWith("...") || /=/.test(entry)) continue;
+        const parts = entry.split(":").map((p) => p.trim());
+        const propName = (parts[0] ?? "").replace(/^["']|["']$/g, "");
+        const localName = parts[1] ?? propName;
+        if (!propName || propName === nodeId || !knownNodeIds.has(propName)) continue;
+        if (!localName || isLocalVarUsedRequired(after, localName)) {
+          required.add(propName);
+        }
+      }
+    }
+  }
+
+  return [...required].sort();
+}
+
+function isWorktreeActionNode(
+  nodeId: string,
+  node: ActionNodeDefinition,
+  callbacks: NamedCallback[],
+): boolean {
+  const effectType = node.effect?.type ?? "";
+  if (WORKTREE_NAME_PATTERN.test(nodeId) || WORKTREE_NAME_PATTERN.test(effectType)) {
+    return true;
+  }
+  return callbacks.some(({ fn }) => WORKTREE_SOURCE_PATTERN.test(stripComments(fn.toString())));
+}
+
+function mergeOrderedNodes(lists: string[][]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const list of lists) {
+    for (const id of list) {
+      if (!seen.has(id)) {
+        seen.add(id);
+        out.push(id);
+      }
+    }
+  }
+  return out;
+}
+
+function buildProbePlan(
+  workflow: WorkflowDefinition,
+  callbacksByNode: Map<string, NamedCallback[]>,
+): ProbePlan {
+  const knownNodeIds = new Set(Object.keys(workflow.nodes));
+  const depsByNode = new Map<string, string[]>();
+
+  for (const [nodeId, node] of Object.entries(workflow.nodes)) {
+    if (!isDeterministicProbeNode(node)) continue;
+    const callbacks = callbacksByNode.get(nodeId) ?? extractNodeCallbacks(node);
+    depsByNode.set(nodeId, extractRequiredOutputDeps(nodeId, callbacks, knownNodeIds));
+  }
+
+  type Resolution = { ok: true; order: string[] } | { ok: false; missingDeps: string[] };
+  const memo = new Map<string, Resolution>();
+
+  const resolvePlan = (nodeId: string, visiting = new Set<string>()): Resolution => {
+    const cached = memo.get(nodeId);
+    if (cached) return cached;
+    const node = workflow.nodes[nodeId];
+    if (!node || !isDeterministicProbeNode(node)) {
+      return { ok: false, missingDeps: [nodeId] };
+    }
+    if (visiting.has(nodeId)) {
+      return { ok: false, missingDeps: [nodeId] };
+    }
+    visiting.add(nodeId);
+
+    const missing = new Set<string>();
+    const prereqOrders: string[][] = [];
+    for (const dep of depsByNode.get(nodeId) ?? []) {
+      const sub = resolvePlan(dep, visiting);
+      if (sub.ok) {
+        prereqOrders.push(sub.order);
+      } else {
+        for (const m of sub.missingDeps) missing.add(m);
+      }
+    }
+    visiting.delete(nodeId);
+
+    const result: Resolution =
+      missing.size > 0
+        ? { ok: false, missingDeps: [...missing].sort() }
+        : { ok: true, order: mergeOrderedNodes([...prereqOrders, [nodeId]]) };
+    memo.set(nodeId, result);
+    return result;
+  };
+
+  const probeableCheckNodes: string[] = [];
+  const blockedCheckNodes: ProbeCandidateBlocked[] = [];
+  const probeableWorktreeNodes: string[] = [];
+  const blockedWorktreeNodes: ProbeCandidateBlocked[] = [];
+  const probeableBrowserNodes: string[] = [];
+  const blockedBrowserNodes: ProbeCandidateBlocked[] = [];
+
+  const checkOrders: string[][] = [];
+  const worktreeOrders: string[][] = [];
+  const browserOrders: string[][] = [];
+
+  for (const [nodeId, node] of Object.entries(workflow.nodes)) {
+    if (node.nodeType !== "action" || node.effect?.recovery === "manual") continue;
+    const effectType = node.effect?.type ?? "";
+    const callbacks = callbacksByNode.get(nodeId) ?? extractNodeCallbacks(node);
+    const isBrowser =
+      BROWSER_ACTION_PATTERN.test(nodeId) || BROWSER_ACTION_PATTERN.test(effectType);
+    const isCheck =
+      !isBrowser && (CHECK_ACTION_PATTERN.test(nodeId) || CHECK_ACTION_PATTERN.test(effectType));
+    const isWorktree = !isBrowser && isWorktreeActionNode(nodeId, node, callbacks);
+
+    if (!isBrowser && !isCheck && !isWorktree) continue;
+    const resolution = resolvePlan(nodeId);
+
+    if (isBrowser) {
+      if (resolution.ok) {
+        probeableBrowserNodes.push(nodeId);
+        browserOrders.push(resolution.order);
+      } else {
+        blockedBrowserNodes.push({ nodeId, missingDeps: resolution.missingDeps });
+      }
+    }
+    if (isCheck) {
+      if (resolution.ok) {
+        probeableCheckNodes.push(nodeId);
+        checkOrders.push(resolution.order);
+      } else {
+        blockedCheckNodes.push({ nodeId, missingDeps: resolution.missingDeps });
+      }
+    }
+    if (isWorktree) {
+      if (resolution.ok) {
+        probeableWorktreeNodes.push(nodeId);
+        worktreeOrders.push(resolution.order);
+      } else {
+        blockedWorktreeNodes.push({ nodeId, missingDeps: resolution.missingDeps });
+      }
+    }
+  }
+
+  const startNode = workflow.nodes[workflow.startAt];
+  const startPrefix: string[] = [];
+  if (startNode?.nodeType === "compute") {
+    const startRes = resolvePlan(workflow.startAt);
+    if (startRes.ok) {
+      startPrefix.push(...startRes.order);
+    }
+  }
+
+  const hasProbeableActions =
+    probeableCheckNodes.length > 0 ||
+    probeableWorktreeNodes.length > 0 ||
+    probeableBrowserNodes.length > 0;
+  const includeStart = hasProbeableActions || typeof workflow.input === "function";
+
+  const suggestedCheckNodes = mergeOrderedNodes([
+    ...(probeableCheckNodes.length > 0 ? [startPrefix] : []),
+    ...checkOrders,
+  ]);
+  const suggestedWorktreeNodes = mergeOrderedNodes([
+    ...(probeableWorktreeNodes.length > 0 ? [startPrefix] : []),
+    ...worktreeOrders,
+  ]);
+  const suggestedBrowserNodes = mergeOrderedNodes([
+    ...(probeableBrowserNodes.length > 0 ? [startPrefix] : []),
+    ...browserOrders,
+  ]);
+  const suggestedNodes = mergeOrderedNodes([
+    ...(includeStart ? [startPrefix] : []),
+    ...checkOrders,
+    ...worktreeOrders,
+    ...browserOrders,
+  ]);
+
+  const anyUsesInput = (nodeIds: string[]) =>
+    nodeIds.some((id) => nodeReadsInput(id, workflow, callbacksByNode));
+
+  return {
+    suggestedNodes,
+    suggestedCheckNodes,
+    suggestedWorktreeNodes,
+    suggestedBrowserNodes,
+    suggestedUsesInput: anyUsesInput(suggestedNodes),
+    checkUsesInput: anyUsesInput(suggestedCheckNodes),
+    worktreeUsesInput: anyUsesInput(suggestedWorktreeNodes),
+    browserUsesInput: anyUsesInput(suggestedBrowserNodes),
+    probeableCheckNodes,
+    blockedCheckNodes,
+    probeableWorktreeNodes,
+    blockedWorktreeNodes,
+    probeableBrowserNodes,
+    blockedBrowserNodes,
+  };
 }
 
 function nodeDisplayKind(node: WorkflowNodeDefinition): string {

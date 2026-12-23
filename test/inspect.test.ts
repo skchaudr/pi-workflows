@@ -186,7 +186,10 @@ describe("inspectWorkflow", () => {
     expect(result.findings.filter((f) => f.severity === "error")).toEqual([]);
     expect(result.enforcement.retryLoops.length).toBeGreaterThanOrEqual(1);
     expect(result.verdict).toBe("INCOMPLETE");
-    expect(result.verdictDetail).toContain("4 of 5 known-failure checks NOT RUN");
+    expect(result.verdictDetail).toContain("1 of 2 applicable checks NOT RUN");
+    expect(result.verdictDetail).toContain("run with --run prepare,check");
+    expect(result.registry.find((r) => r.id === "F-038/F-040")?.status).toBe("NOT APPLICABLE");
+    expect(result.registry.find((r) => r.id === "F-037")?.status).toBe("NOT APPLICABLE");
   });
 
   it("blocks fixer agents with no edit tools or no stated fix intent", () => {
@@ -359,9 +362,155 @@ describe("inspectWorkflow", () => {
     });
 
     const result = inspectWorkflow(sanitized);
-    expect(result.verdict).toBe("INCOMPLETE");
-    expect(result.verdictDetail).toContain("4 of 5 known-failure checks NOT RUN");
+    expect(result.verdict).toBe("NO BLOCKERS DETECTED");
+    expect(result.verdictDetail).toContain("all 1 applicable check(s) passed (4 not applicable)");
+    expect(result.suggestedProbeNodes).toEqual([]);
     expect(result.findings.some((f) => f.code === "json-roundtrip-undefined")).toBe(false);
+  });
+
+  it("marks inapplicable browser/worktree probes and skips --run suggestions when verify needs agent/checkpoint outputs", () => {
+    const choices = defineHumanChoices({
+      approve: choice({ label: "Approve" }),
+      reject: choice({ label: "Reject" }),
+    });
+
+    const terminalUiFlow = defineWorkflow({
+      name: "hub-panels-like",
+      startAt: "scouts",
+      nodes: {
+        scouts: agent({
+          agent: "claude",
+          model: "sonnet",
+          allowedTools: ["Read"],
+          prompt: () => "Scout terminal UI panels",
+        }),
+        grant: humanDecision({
+          audience: "operator",
+          choices,
+          request: () => ({
+            title: "Grant edit scope?",
+            subject: { ok: true },
+            presentation: {
+              schema: "pi-workflows.decision-presentation.v1",
+              summary: "Grant scope?",
+              blocks: [],
+            },
+          }),
+        }),
+        verify: action({
+          effect: idempotentEffect("hub.verify"),
+          run: ({ outputs }) => {
+            const scoutReport = outputs.scouts as { targets: string[] };
+            const grant = outputs.grant as { repo: string };
+            return { ok: true, count: scoutReport.targets.length, repo: grant.repo };
+          },
+        }),
+        done: compute({ run: () => ({ finished: true }) }),
+      },
+      edges: [
+        { from: "scouts", to: "grant" },
+        {
+          from: "grant",
+          switch: { on: "$.response.choice", cases: { approve: "verify", reject: "done" } },
+        },
+        { from: "verify", to: "done" },
+      ],
+    });
+
+    const result = inspectWorkflow(terminalUiFlow);
+    expect(result.verdict).toBe("NO BLOCKERS DETECTED");
+    expect(result.suggestedProbeNodes).toEqual([]);
+    expect(result.registry.find((r) => r.id === "F-028")?.status).toBe("NOT APPLICABLE");
+    expect(result.registry.find((r) => r.id === "F-038/F-040")?.status).toBe("NOT APPLICABLE");
+
+    const f035 = result.registry.find((r) => r.id === "F-035");
+    expect(f035?.status).toBe("NOT APPLICABLE");
+    expect(f035?.detail).toContain("verify");
+    expect(f035?.detail).toContain("grant");
+    expect(f035?.detail).toContain("scouts");
+
+    const f037 = result.registry.find((r) => r.id === "F-037");
+    expect(f037?.status).toBe("NOT APPLICABLE");
+    expect(f037?.detail).toContain("verify");
+  });
+
+  it("allows guarded optional upstream reads without falsely blocking deterministic probes", () => {
+    const guardedFlow = defineWorkflow({
+      name: "guarded-prereqs",
+      startAt: "prepare",
+      maxSteps: 10,
+      input: (raw) => raw,
+      nodes: {
+        prepare: compute({ run: ({ input }) => ({ repo: String(input) }) }),
+        generate: agent({
+          agent: "claude",
+          model: "sonnet",
+          allowedTools: [],
+          prompt: () => "Generate change",
+        }),
+        apply: action({
+          effect: manualEffect("guarded.apply"),
+          run: () => ({ files: ["a.ts"] }),
+        }),
+        check: action({
+          effect: idempotentEffect("guarded.check"),
+          run: ({ outputs }) => {
+            const { repo } = outputs.prepare as { repo: string };
+            const testsOnly =
+              outputs.repair && (outputs.apply as { files: string[] }).files.length === 1;
+            const prev = outputs.check as { buildPassed?: boolean } | undefined;
+            const results: string[] = [];
+            results.push(repo);
+            return { repo, testsOnly: Boolean(testsOnly), reused: Boolean(prev?.buildPassed) };
+          },
+        }),
+        push: action({
+          effect: idempotentEffect("guarded.push"),
+          run: ({ outputs }) => ({ sha: (outputs.apply as { files: string[] }).files[0] }),
+        }),
+        browser: action({
+          effect: idempotentEffect("guarded.browser"),
+          run: ({ outputs }) => ({
+            repo: (outputs.prepare as { repo: string }).repo,
+            recheck: (outputs.assess as { recheck?: string } | undefined)?.recheck ?? null,
+          }),
+        }),
+        assess: compute({ run: () => ({ route: "done" }) }),
+        repair: agent({
+          agent: "claude",
+          model: "sonnet",
+          allowedTools: ["Read", "Edit"],
+          prompt: ({ results }) => `Repair error: ${results.check?.error ?? ""}`,
+        }),
+        done: compute({ run: () => ({ ok: true }) }),
+      },
+      edges: [
+        { from: "prepare", to: "generate" },
+        { from: "generate", to: "apply" },
+        { from: "apply", to: "check" },
+        {
+          from: "check",
+          switch: { on: "$result.outcome", cases: { ok: "browser", failed: "repair" } },
+        },
+        {
+          from: "browser",
+          switch: { on: "$result.outcome", cases: { ok: "assess", failed: "repair" } },
+        },
+        {
+          from: "assess",
+          switch: { on: "$.route", cases: { done: "push", repair: "repair" } },
+        },
+        { from: "push", to: "done" },
+        { from: "repair", to: "check" },
+      ],
+    });
+
+    const result = inspectWorkflow(guardedFlow);
+    expect(result.verdict).toBe("INCOMPLETE");
+    expect(result.suggestedProbeNodes).toEqual(["prepare", "check", "browser"]);
+    expect(result.registry.find((r) => r.id === "F-035")?.status).toBe("NOT CHECKED");
+    expect(result.registry.find((r) => r.id === "F-037")?.status).toBe("NOT CHECKED");
+    expect(result.registry.find((r) => r.id === "F-038/F-040")?.status).toBe("NOT CHECKED");
   });
 
   it("enumerates completion paths, hardstop paths, chokepoints, cycles, and mermaid statechart", () => {
@@ -420,7 +569,11 @@ describe("runWorkflowProbe", () => {
         prepare: compute({ run: ({ input }) => ({ repo: (input as { repo: string }).repo }) }),
         passingCheck: action({
           effect: idempotentEffect("probe.pass"),
-          run: () => ({ failures: [], route: "done" }),
+          run: ({ outputs }) => ({
+            repo: (outputs.prepare as { repo: string }).repo,
+            failures: [],
+            route: "done",
+          }),
         }),
         browser: action({
           effect: idempotentEffect("probe.browser"),
@@ -547,11 +700,15 @@ describe("check CLI command", () => {
       name: "clean-flow",
       startAt: "prepare",
       maxSteps: 10,
+      input: (raw) => raw,
       nodes: {
-        prepare: compute({ run: () => ({ ok: true }) }),
+        prepare: compute({ run: () => ({ repo: "/tmp" }) }),
         check: action({
           effect: idempotentEffect("clean.check"),
-          run: () => ({ failures: [] }),
+          run: ({ outputs }) => ({
+            repo: (outputs.prepare as { repo: string }).repo,
+            failures: [],
+          }),
         }),
         browser: action({
           effect: idempotentEffect("clean.browser"),
@@ -606,7 +763,7 @@ describe("check CLI command", () => {
     });
     expect(codeIncomplete).toBe(3);
     expect(stderr).toBe("");
-    expect(stdout).toContain("Verdict:  INCOMPLETE — 4 of 5 known-failure checks NOT RUN");
+    expect(stdout).toContain("Verdict:  INCOMPLETE — 4 of 5 applicable checks NOT RUN");
 
     // Full probe run -> NO BLOCKERS DETECTED -> exits 0
     stdout = "";
@@ -656,5 +813,73 @@ describe("check CLI command", () => {
     });
     expect(codePick).toBe(3);
     expect(stdout).toContain("Workflow: clean-flow");
+  });
+
+  it("separates inapplicable probes in CLI output and supports --input without --run", async () => {
+    const inputOnlyWorkflow = defineWorkflow({
+      name: "terminal-input-only",
+      startAt: "scout",
+      input: (raw) => {
+        if (!raw || typeof raw !== "object" || !("panel" in raw)) {
+          throw new Error("panel is required");
+        }
+        return raw;
+      },
+      nodes: {
+        scout: agent({
+          agent: "claude",
+          model: "sonnet",
+          allowedTools: ["Read"],
+          prompt: () => "Inspect terminal panel",
+        }),
+        verify: action({
+          effect: idempotentEffect("panel.verify"),
+          run: ({ outputs }) => {
+            const { scout } = outputs;
+            return { count: (scout as { items: string[] }).items.length };
+          },
+        }),
+      },
+      edges: [{ from: "scout", to: "verify" }],
+    });
+
+    let stdout = "";
+    let stderr = "";
+    const io = {
+      stdout: (t: string) => {
+        stdout += t;
+      },
+      stderr: (t: string) => {
+        stderr += t;
+      },
+    };
+    const resolve = async () => ({
+      definition: inputOnlyWorkflow,
+      source: { kind: "file" as const, path: "/tmp/panel.workflow.ts", hash: "xyz" },
+      sources: [],
+      sourceKind: "path" as const,
+    });
+
+    // Static check: only F-028 is NOT CHECKED; browser/worktree/verify are listed under Inapplicable Probes
+    const codeStatic = await runCheckCommand(["panel"], io, {
+      loadApprovals: () => undefined,
+      resolve,
+    });
+    expect(codeStatic).toBe(3);
+    expect(stderr).toBe("");
+    expect(stdout).toContain("1 of 2 applicable checks NOT RUN (run with --input '{...}')");
+    expect(stdout).not.toContain("--run verify");
+    expect(stdout).toContain("Inapplicable Probes:");
+    expect(stdout).toContain("NOT APPLICABLE");
+
+    // Input-only probe clears F-028 without needing --run -> exits 0
+    stdout = "";
+    const codeInputOk = await runCheckCommand(["panel", "--input", '{"panel":"hub"}'], io, {
+      loadApprovals: () => undefined,
+      resolve,
+    });
+    expect(codeInputOk).toBe(0);
+    expect(stdout).toContain("Verdict:  NO BLOCKERS DETECTED");
+    expect(stdout).toContain("all 2 applicable check(s) passed (3 not applicable)");
   });
 });

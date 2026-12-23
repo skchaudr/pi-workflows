@@ -225,11 +225,12 @@ async function checkSingleRef(
   ) => WorkflowApprovalExceptions | undefined,
 ): Promise<WorkflowInspection> {
   const resolved = await resolve(ref, { cwd: parsed.cwd }, builtinWorkflowCatalog);
+  const hasInput = Object.hasOwn(parsed, "input");
   const probe =
-    parsed.runNodes !== undefined
+    parsed.runNodes !== undefined || hasInput
       ? await runWorkflowProbe(resolved.definition, {
-          nodeIds: parsed.runNodes,
-          ...(parsed.input === undefined ? {} : { input: parsed.input }),
+          nodeIds: parsed.runNodes ?? [],
+          ...(hasInput ? { input: parsed.input } : {}),
         })
       : undefined;
 
@@ -399,13 +400,24 @@ export function formatInspectionReport(
     `  Manual:   ${inspection.enforcement.manualHardstops.length > 0 ? inspection.enforcement.manualHardstops.join(", ") : "(none)"}`,
   );
 
-  // Known-failure scoreboard (CHECKED vs NOT CHECKED)
+  // Known-failure scoreboard (applicable vs inapplicable probes)
+  const applicableChecks = inspection.registry.filter((e) => e.status !== "NOT APPLICABLE");
+  const inapplicableChecks = inspection.registry.filter((e) => e.status === "NOT APPLICABLE");
   lines.push("");
   lines.push("Known-Failure Checks:");
-  for (const entry of inspection.registry) {
+  for (const entry of applicableChecks) {
     lines.push(
       `  [${entry.status.padEnd(14)}] ${entry.id.padEnd(11)} (${entry.class.padEnd(11)}) ${entry.title} — ${entry.detail}`,
     );
+  }
+  if (inapplicableChecks.length > 0) {
+    lines.push("");
+    lines.push("Inapplicable Probes:");
+    for (const entry of inapplicableChecks) {
+      lines.push(
+        `  [${entry.status.padEnd(14)}] ${entry.id.padEnd(11)} (${entry.class.padEnd(11)}) ${entry.title} — ${entry.detail}`,
+      );
+    }
   }
 
   // Live probe trace (when --run was passed)
