@@ -319,8 +319,6 @@ export {
   type PathAnalysis,
   type ProbeReport,
   type ProbeStepReport,
-  type RegistryCheckEntry,
-  type RegistryCheckStatus,
   type StateTransition,
   type ThrowSite,
   type WorkflowApprovalExceptions,

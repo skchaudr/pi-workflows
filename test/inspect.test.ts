@@ -141,7 +141,7 @@ describe("inspectWorkflow", () => {
     const result = inspectWorkflow(sampleWorkflow());
 
     expect(result.name).toBe("sample-check");
-    expect(result.verdict).toBe("UNFIT TO RUN");
+    expect(result.verdict).toBe("BLOCKED");
     expect(result.nodeCount).toBe(7);
     expect(result.edgeCount).toBe(6);
 
@@ -185,11 +185,8 @@ describe("inspectWorkflow", () => {
     const result = inspectWorkflow(boundedRepairWorkflow());
     expect(result.findings.filter((f) => f.severity === "error")).toEqual([]);
     expect(result.enforcement.retryLoops.length).toBeGreaterThanOrEqual(1);
-    expect(result.verdict).toBe("INCOMPLETE");
-    expect(result.verdictDetail).toContain("1 of 2 applicable checks NOT RUN");
-    expect(result.verdictDetail).toContain("run with --run prepare,check");
-    expect(result.registry.find((r) => r.id === "F-038/F-040")?.status).toBe("NOT APPLICABLE");
-    expect(result.registry.find((r) => r.id === "F-037")?.status).toBe("NOT APPLICABLE");
+    expect(result.verdict).toBe("PASS");
+    expect(result.verdictDetail).toBe("No blocking issues detected");
   });
 
   it("blocks fixer agents with no edit tools or no stated fix intent", () => {
@@ -223,7 +220,7 @@ describe("inspectWorkflow", () => {
     });
 
     const result = inspectWorkflow(weakFixer);
-    expect(result.verdict).toBe("UNFIT TO RUN");
+    expect(result.verdict).toBe("BLOCKED");
     expect(
       result.findings.some(
         (f) => f.code === "fixer-cannot-edit" && f.nodeId === "repair" && f.severity === "error",
@@ -263,16 +260,16 @@ describe("inspectWorkflow", () => {
     });
 
     // Without approvals -> blocked on fixer-cannot-edit and cycle-unbounded
-    expect(inspectWorkflow(wf).verdict).toBe("UNFIT TO RUN");
+    expect(inspectWorkflow(wf).verdict).toBe("BLOCKED");
 
-    // With committed approval -> downgraded to INFO (INCOMPLETE until --run)
+    // With committed approval -> downgraded to INFO -> PASS
     const approved = inspectWorkflow(wf, {
       approvals: {
         allowFindings: ["fixer-cannot-edit:repair", "cycle-unbounded"],
         reason: "Sab approved read-only patcher",
       },
     });
-    expect(approved.verdict).toBe("INCOMPLETE");
+    expect(approved.verdict).toBe("PASS");
     expect(approved.findings.some((f) => f.message.includes("[APPROVED"))).toBe(true);
 
     // With uncommitted warning -> still blocked
@@ -282,7 +279,7 @@ describe("inspectWorkflow", () => {
         uncommittedWarning: "Ignoring uncommitted approval file",
       },
     });
-    expect(dirty.verdict).toBe("UNFIT TO RUN");
+    expect(dirty.verdict).toBe("BLOCKED");
     expect(dirty.findings.some((f) => f.code === "approval-file-uncommitted")).toBe(true);
   });
 
@@ -325,7 +322,7 @@ describe("inspectWorkflow", () => {
     });
 
     const result = inspectWorkflow(buggy);
-    expect(result.verdict).toBe("UNFIT TO RUN");
+    expect(result.verdict).toBe("BLOCKED");
     expect(
       result.findings.some((f) => f.code === "bare-return-undefined" && f.nodeId === "start"),
     ).toBe(true);
@@ -336,7 +333,6 @@ describe("inspectWorkflow", () => {
       (f) => f.code === "json-roundtrip-undefined" && f.nodeId === "finish",
     );
     expect(jsonFindings.length).toBeGreaterThanOrEqual(3);
-    expect(result.registry.find((r) => r.id === "F-041")?.status).toBe("CHECKED (FAIL)");
   });
 
   it("accepts JSON.parse(JSON.stringify(...)) sanitization and boolean optional-chaining comparisons", () => {
@@ -362,155 +358,9 @@ describe("inspectWorkflow", () => {
     });
 
     const result = inspectWorkflow(sanitized);
-    expect(result.verdict).toBe("NO BLOCKERS DETECTED");
-    expect(result.verdictDetail).toContain("all 1 applicable check(s) passed (4 not applicable)");
-    expect(result.suggestedProbeNodes).toEqual([]);
+    expect(result.verdict).toBe("PASS");
+    expect(result.verdictDetail).toBe("No blocking issues detected");
     expect(result.findings.some((f) => f.code === "json-roundtrip-undefined")).toBe(false);
-  });
-
-  it("marks inapplicable browser/worktree probes and skips --run suggestions when verify needs agent/checkpoint outputs", () => {
-    const choices = defineHumanChoices({
-      approve: choice({ label: "Approve" }),
-      reject: choice({ label: "Reject" }),
-    });
-
-    const terminalUiFlow = defineWorkflow({
-      name: "hub-panels-like",
-      startAt: "scouts",
-      nodes: {
-        scouts: agent({
-          agent: "claude",
-          model: "sonnet",
-          allowedTools: ["Read"],
-          prompt: () => "Scout terminal UI panels",
-        }),
-        grant: humanDecision({
-          audience: "operator",
-          choices,
-          request: () => ({
-            title: "Grant edit scope?",
-            subject: { ok: true },
-            presentation: {
-              schema: "pi-workflows.decision-presentation.v1",
-              summary: "Grant scope?",
-              blocks: [],
-            },
-          }),
-        }),
-        verify: action({
-          effect: idempotentEffect("hub.verify"),
-          run: ({ outputs }) => {
-            const scoutReport = outputs.scouts as { targets: string[] };
-            const grant = outputs.grant as { repo: string };
-            return { ok: true, count: scoutReport.targets.length, repo: grant.repo };
-          },
-        }),
-        done: compute({ run: () => ({ finished: true }) }),
-      },
-      edges: [
-        { from: "scouts", to: "grant" },
-        {
-          from: "grant",
-          switch: { on: "$.response.choice", cases: { approve: "verify", reject: "done" } },
-        },
-        { from: "verify", to: "done" },
-      ],
-    });
-
-    const result = inspectWorkflow(terminalUiFlow);
-    expect(result.verdict).toBe("NO BLOCKERS DETECTED");
-    expect(result.suggestedProbeNodes).toEqual([]);
-    expect(result.registry.find((r) => r.id === "F-028")?.status).toBe("NOT APPLICABLE");
-    expect(result.registry.find((r) => r.id === "F-038/F-040")?.status).toBe("NOT APPLICABLE");
-
-    const f035 = result.registry.find((r) => r.id === "F-035");
-    expect(f035?.status).toBe("NOT APPLICABLE");
-    expect(f035?.detail).toContain("verify");
-    expect(f035?.detail).toContain("grant");
-    expect(f035?.detail).toContain("scouts");
-
-    const f037 = result.registry.find((r) => r.id === "F-037");
-    expect(f037?.status).toBe("NOT APPLICABLE");
-    expect(f037?.detail).toContain("verify");
-  });
-
-  it("allows guarded optional upstream reads without falsely blocking deterministic probes", () => {
-    const guardedFlow = defineWorkflow({
-      name: "guarded-prereqs",
-      startAt: "prepare",
-      maxSteps: 10,
-      input: (raw) => raw,
-      nodes: {
-        prepare: compute({ run: ({ input }) => ({ repo: String(input) }) }),
-        generate: agent({
-          agent: "claude",
-          model: "sonnet",
-          allowedTools: [],
-          prompt: () => "Generate change",
-        }),
-        apply: action({
-          effect: manualEffect("guarded.apply"),
-          run: () => ({ files: ["a.ts"] }),
-        }),
-        check: action({
-          effect: idempotentEffect("guarded.check"),
-          run: ({ outputs }) => {
-            const { repo } = outputs.prepare as { repo: string };
-            const testsOnly =
-              outputs.repair && (outputs.apply as { files: string[] }).files.length === 1;
-            const prev = outputs.check as { buildPassed?: boolean } | undefined;
-            const results: string[] = [];
-            results.push(repo);
-            return { repo, testsOnly: Boolean(testsOnly), reused: Boolean(prev?.buildPassed) };
-          },
-        }),
-        push: action({
-          effect: idempotentEffect("guarded.push"),
-          run: ({ outputs }) => ({ sha: (outputs.apply as { files: string[] }).files[0] }),
-        }),
-        browser: action({
-          effect: idempotentEffect("guarded.browser"),
-          run: ({ outputs }) => ({
-            repo: (outputs.prepare as { repo: string }).repo,
-            recheck: (outputs.assess as { recheck?: string } | undefined)?.recheck ?? null,
-          }),
-        }),
-        assess: compute({ run: () => ({ route: "done" }) }),
-        repair: agent({
-          agent: "claude",
-          model: "sonnet",
-          allowedTools: ["Read", "Edit"],
-          prompt: ({ results }) => `Repair error: ${results.check?.error ?? ""}`,
-        }),
-        done: compute({ run: () => ({ ok: true }) }),
-      },
-      edges: [
-        { from: "prepare", to: "generate" },
-        { from: "generate", to: "apply" },
-        { from: "apply", to: "check" },
-        {
-          from: "check",
-          switch: { on: "$result.outcome", cases: { ok: "browser", failed: "repair" } },
-        },
-        {
-          from: "browser",
-          switch: { on: "$result.outcome", cases: { ok: "assess", failed: "repair" } },
-        },
-        {
-          from: "assess",
-          switch: { on: "$.route", cases: { done: "push", repair: "repair" } },
-        },
-        { from: "push", to: "done" },
-        { from: "repair", to: "check" },
-      ],
-    });
-
-    const result = inspectWorkflow(guardedFlow);
-    expect(result.verdict).toBe("INCOMPLETE");
-    expect(result.suggestedProbeNodes).toEqual(["prepare", "check", "browser"]);
-    expect(result.registry.find((r) => r.id === "F-035")?.status).toBe("NOT CHECKED");
-    expect(result.registry.find((r) => r.id === "F-037")?.status).toBe("NOT CHECKED");
-    expect(result.registry.find((r) => r.id === "F-038/F-040")?.status).toBe("NOT CHECKED");
   });
 
   it("enumerates completion paths, hardstop paths, chokepoints, cycles, and mermaid statechart", () => {
@@ -531,7 +381,7 @@ describe("inspectWorkflow", () => {
 
   it("enforces optional --max-gates, --max-loops, and --no-manual-effects policies", () => {
     const bounded = inspectWorkflow(boundedRepairWorkflow(), { maxLoops: 0 });
-    expect(bounded.verdict).toBe("UNFIT TO RUN");
+    expect(bounded.verdict).toBe("BLOCKED");
     expect(
       bounded.findings.some((f) => f.code === "policy-max-loops" && f.severity === "error"),
     ).toBe(true);
@@ -604,34 +454,52 @@ describe("runWorkflowProbe", () => {
       ],
     });
 
-    // Bad input fails F-028
+    // Bad input fails probe
     const badInputProbe = await runWorkflowProbe(validWf, { nodeIds: ["prepare"], input: {} });
     expect(badInputProbe.inputValid).toBe(false);
     const inspBadInput = inspectWorkflow(validWf, { probe: badInputProbe });
-    expect(inspBadInput.verdict).toBe("UNFIT TO RUN");
-    expect(inspBadInput.registry.find((r) => r.id === "F-028")?.status).toBe("CHECKED (FAIL)");
+    expect(inspBadInput.verdict).toBe("BLOCKED");
+    expect(inspBadInput.findings.some((f) => f.code === "probe-input-invalid")).toBe(true);
 
-    // Partial probe (without browser) stays INCOMPLETE because F-038/F-040 was not run
-    const partialProbe = await runWorkflowProbe(validWf, {
-      nodeIds: ["prepare", "passingCheck"],
-      input: { repo: "/tmp" },
-    });
-    expect(partialProbe.inputValid).toBe(true);
-    const inspPartial = inspectWorkflow(validWf, { probe: partialProbe });
-    expect(inspPartial.verdict).toBe("INCOMPLETE");
-    expect(inspPartial.registry.find((r) => r.id === "F-035")?.status).toBe("CHECKED (PASS)");
-
-    // Full probe (prepare + check + browser) passes all 5 checks -> NO BLOCKERS DETECTED
+    // Valid probe passes
     const fullProbe = await runWorkflowProbe(validWf, {
       nodeIds: ["prepare", "passingCheck", "browser"],
       input: { repo: "/tmp" },
     });
     expect(fullProbe.steps.every((s) => s.outcome === "ok")).toBe(true);
     const inspFull = inspectWorkflow(validWf, { probe: fullProbe });
-    expect(inspFull.verdict).toBe("NO BLOCKERS DETECTED");
-    expect(inspFull.registry.every((r) => r.status === "CHECKED (PASS)")).toBe(true);
+    expect(inspFull.verdict).toBe("PASS");
 
-    // Live undefined property fails strict JSON round-trip (F-041)
+    // Seeded upstream outputs let downstream DAG nodes run without executing agents/gates
+    const dagWf = defineWorkflow({
+      name: "dag-verify",
+      startAt: "scouts",
+      nodes: {
+        scouts: agent({
+          agent: "claude",
+          model: "sonnet",
+          allowedTools: ["Read"],
+          prompt: () => "Scout",
+        }),
+        verify: action({
+          effect: idempotentEffect("dag.verify"),
+          run: ({ outputs }) => {
+            const scout = outputs.scouts as { targets: string[] };
+            const grant = outputs.grant as { repo: string };
+            return { checked: scout.targets.length, repo: grant.repo };
+          },
+        }),
+      },
+      edges: [{ from: "scouts", to: "verify" }],
+    });
+    const seededProbe = await runWorkflowProbe(dagWf, {
+      nodeIds: ["verify"],
+      outputs: { scouts: { targets: ["a", "b"] }, grant: { repo: "/tmp/repo" } },
+    });
+    expect(seededProbe.steps[0]?.outcome).toBe("ok");
+    expect(inspectWorkflow(dagWf, { probe: seededProbe }).verdict).toBe("PASS");
+
+    // Live undefined property fails strict JSON round-trip
     const badJsonWf = defineWorkflow({
       name: "probe-bad-json",
       startAt: "badJson",
@@ -641,7 +509,7 @@ describe("runWorkflowProbe", () => {
     const badJsonProbe = await runWorkflowProbe(badJsonWf, { nodeIds: ["badJson"] });
     expect(badJsonProbe.steps[0]?.jsonRoundTrip).toBe("failed");
 
-    // Live check returning failures[] fails F-035
+    // Live check returning failures[] fails probe
     const redBaseWf = defineWorkflow({
       name: "probe-red-base",
       startAt: "failingCheck",
@@ -656,7 +524,7 @@ describe("runWorkflowProbe", () => {
     const redBaseProbe = await runWorkflowProbe(redBaseWf, { nodeIds: ["failingCheck"] });
     expect(redBaseProbe.steps[0]?.outcome).toBe("failed");
     const inspRed = inspectWorkflow(redBaseWf, { probe: redBaseProbe });
-    expect(inspRed.verdict).toBe("UNFIT TO RUN");
+    expect(inspRed.verdict).toBe("BLOCKED");
     expect(inspRed.findings.some((f) => f.code === "probe-check-failures")).toBe(true);
   });
 });
@@ -677,6 +545,10 @@ describe("check CLI command", () => {
       "prepare,check",
       "--input",
       '{"repo":"/tmp"}',
+      "--outputs",
+      '{"scouts":{"targets":["a"]}}',
+      "--from-run",
+      "run-123",
     ]);
     expect(parsed.workflowRef).toBe("my.workflow.ts");
     expect(parsed.json).toBe(true);
@@ -687,15 +559,18 @@ describe("check CLI command", () => {
     expect(parsed.noManualEffects).toBe(true);
     expect(parsed.runNodes).toEqual(["prepare", "check"]);
     expect(parsed.input).toEqual({ repo: "/tmp" });
+    expect(parsed.outputs).toEqual({ scouts: { targets: ["a"] } });
+    expect(parsed.fromRun).toBe("run-123");
 
     expect(parseCheckArgs([]).workflowRef).toBeUndefined();
     expect(parseCheckArgs(["--all"]).all).toBe(true);
     expect(() => parseCheckArgs(["a.ts", "--max-gates", "abc"])).toThrow(/non-negative integer/);
     expect(() => parseCheckArgs(["a.ts", "--max-loops", "abc"])).toThrow(/non-negative integer/);
     expect(() => parseCheckArgs(["a.ts", "--input", "{bad"])).toThrow(/Invalid JSON/);
+    expect(() => parseCheckArgs(["a.ts", "--outputs", "[]"])).toThrow(/JSON object/);
   });
 
-  it("exits 3 on INCOMPLETE, 1 on UNFIT TO RUN, and 0 only when all checks pass", async () => {
+  it("exits 0 on static PASS, 1 on BLOCKED, and renders Markdown without nagging", async () => {
     const clean = defineWorkflow({
       name: "clean-flow",
       startAt: "prepare",
@@ -710,10 +585,6 @@ describe("check CLI command", () => {
             failures: [],
           }),
         }),
-        browser: action({
-          effect: idempotentEffect("clean.browser"),
-          run: () => ({ ok: true }),
-        }),
         repair: agent({
           agent: "claude",
           model: "sonnet",
@@ -726,10 +597,6 @@ describe("check CLI command", () => {
         { from: "prepare", to: "check" },
         {
           from: "check",
-          switch: { on: "$result.outcome", cases: { ok: "browser", failed: "repair" } },
-        },
-        {
-          from: "browser",
           switch: { on: "$result.outcome", cases: { ok: "done", failed: "repair" } },
         },
         {
@@ -751,8 +618,8 @@ describe("check CLI command", () => {
     };
     const noApprovals = () => undefined;
 
-    // Static-only run -> INCOMPLETE -> exits non-zero (3)
-    const codeIncomplete = await runCheckCommand(["clean", "--paths"], io, {
+    // Static-only run -> PASS -> exits 0, clean Markdown, no INCOMPLETE/NOT CHECKED nag
+    const codeStatic = await runCheckCommand(["clean", "--paths"], io, {
       loadApprovals: noApprovals,
       resolve: async () => ({
         definition: clean,
@@ -761,25 +628,15 @@ describe("check CLI command", () => {
         sourceKind: "path",
       }),
     });
-    expect(codeIncomplete).toBe(3);
+    expect(codeStatic).toBe(0);
     expect(stderr).toBe("");
-    expect(stdout).toContain("Verdict:  INCOMPLETE — 4 of 5 applicable checks NOT RUN");
+    expect(stdout).toContain("# clean-flow");
+    expect(stdout).toContain("**Status:** Pass — No blocking issues detected");
+    expect(stdout).not.toContain("INCOMPLETE");
+    expect(stdout).not.toContain("NOT CHECKED");
+    expect(stdout).not.toContain("F-028");
 
-    // Full probe run -> NO BLOCKERS DETECTED -> exits 0
-    stdout = "";
-    const codePass = await runCheckCommand(["clean", "--run", "prepare,check,browser"], io, {
-      loadApprovals: noApprovals,
-      resolve: async () => ({
-        definition: clean,
-        source: { kind: "file", path: "/tmp/clean.workflow.ts", hash: "abc" },
-        sources: [],
-        sourceKind: "path",
-      }),
-    });
-    expect(codePass).toBe(0);
-    expect(stdout).toContain("Verdict:  NO BLOCKERS DETECTED");
-
-    // Blockers -> UNFIT TO RUN -> exits 1
+    // Blockers -> BLOCKED -> exits 1
     stdout = "";
     const codeFail = await runCheckCommand(["sample", "--json"], io, {
       loadApprovals: noApprovals,
@@ -792,9 +649,9 @@ describe("check CLI command", () => {
     });
     expect(codeFail).toBe(1);
     const parsedJson = JSON.parse(stdout);
-    expect(parsedJson.verdict).toBe("UNFIT TO RUN");
+    expect(parsedJson.verdict).toBe("BLOCKED");
 
-    // No-arg interactive picker picks item #1 (exits 3 on INCOMPLETE)
+    // No-arg interactive picker picks item #1 -> exits 0 on PASS
     stdout = "";
     stderr = "";
     const codePick = await runCheckCommand([], io, {
@@ -811,36 +668,31 @@ describe("check CLI command", () => {
         sourceKind: "path",
       }),
     });
-    expect(codePick).toBe(3);
-    expect(stdout).toContain("Workflow: clean-flow");
+    expect(codePick).toBe(0);
+    expect(stdout).toContain("# clean-flow");
   });
 
-  it("separates inapplicable probes in CLI output and supports --input without --run", async () => {
-    const inputOnlyWorkflow = defineWorkflow({
-      name: "terminal-input-only",
-      startAt: "scout",
-      input: (raw) => {
-        if (!raw || typeof raw !== "object" || !("panel" in raw)) {
-          throw new Error("panel is required");
-        }
-        return raw;
-      },
+  it("supports --outputs and --from-run to seed downstream DAG nodes for --run", async () => {
+    const dagWorkflow = defineWorkflow({
+      name: "hub-panels",
+      startAt: "scouts",
       nodes: {
-        scout: agent({
+        scouts: agent({
           agent: "claude",
           model: "sonnet",
           allowedTools: ["Read"],
-          prompt: () => "Inspect terminal panel",
+          prompt: () => "Scout panels",
         }),
         verify: action({
-          effect: idempotentEffect("panel.verify"),
+          effect: idempotentEffect("hub.verify"),
           run: ({ outputs }) => {
-            const { scout } = outputs;
-            return { count: (scout as { items: string[] }).items.length };
+            const scout = outputs.scouts as { items: string[] };
+            const grant = outputs.grant as { ok: boolean };
+            return { count: scout.items.length, granted: grant.ok };
           },
         }),
       },
-      edges: [{ from: "scout", to: "verify" }],
+      edges: [{ from: "scouts", to: "verify" }],
     });
 
     let stdout = "";
@@ -854,32 +706,44 @@ describe("check CLI command", () => {
       },
     };
     const resolve = async () => ({
-      definition: inputOnlyWorkflow,
-      source: { kind: "file" as const, path: "/tmp/panel.workflow.ts", hash: "xyz" },
+      definition: dagWorkflow,
+      source: { kind: "file" as const, path: "/tmp/hub.workflow.ts", hash: "xyz" },
       sources: [],
       sourceKind: "path" as const,
     });
 
-    // Static check: only F-028 is NOT CHECKED; browser/worktree/verify are listed under Inapplicable Probes
-    const codeStatic = await runCheckCommand(["panel"], io, {
-      loadApprovals: () => undefined,
-      resolve,
-    });
-    expect(codeStatic).toBe(3);
+    // Seed directly with --outputs
+    const codeOutputs = await runCheckCommand(
+      ["hub", "--run", "verify", "--outputs", '{"scouts":{"items":["a","b"]},"grant":{"ok":true}}'],
+      io,
+      { loadApprovals: () => undefined, resolve },
+    );
+    expect(codeOutputs).toBe(0);
     expect(stderr).toBe("");
-    expect(stdout).toContain("1 of 2 applicable checks NOT RUN (run with --input '{...}')");
-    expect(stdout).not.toContain("--run verify");
-    expect(stdout).toContain("Inapplicable Probes:");
-    expect(stdout).toContain("NOT APPLICABLE");
+    expect(stdout).toContain("## Probe");
+    expect(stdout).toContain("`verify`: ok");
 
-    // Input-only probe clears F-028 without needing --run -> exits 0
+    // Hydrate from a prior saved run with --from-run
     stdout = "";
-    const codeInputOk = await runCheckCommand(["panel", "--input", '{"panel":"hub"}'], io, {
-      loadApprovals: () => undefined,
-      resolve,
-    });
-    expect(codeInputOk).toBe(0);
-    expect(stdout).toContain("Verdict:  NO BLOCKERS DETECTED");
-    expect(stdout).toContain("all 2 applicable check(s) passed (3 not applicable)");
+    const codeFromRun = await runCheckCommand(
+      ["hub", "--run", "verify", "--from-run", "run-42"],
+      io,
+      {
+        loadApprovals: () => undefined,
+        resolve,
+        loadRun: (runId) =>
+          runId === "run-42"
+            ? ({
+                state: {
+                  input: { panel: "home" },
+                  outputs: { scouts: { items: ["p1"] }, grant: { ok: true } },
+                  results: {},
+                },
+              } as never)
+            : null,
+      },
+    );
+    expect(codeFromRun).toBe(0);
+    expect(stdout).toContain("`verify`: ok");
   });
 });

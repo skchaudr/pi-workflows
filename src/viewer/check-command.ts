@@ -13,12 +13,14 @@ import {
   type WorkflowInspection,
 } from "../workflows/inspect.js";
 import { discoverWorkflows, resolveWorkflowRef } from "../workflows/loader.js";
+import { readWorkflowRun, type LoadedWorkflowRun } from "../workflows/store.js";
 import type { StartCommandIo } from "./start-command.js";
 
 const CHECK_USAGE = `Usage:
   pi-workflows check [workflow file or name] [--all] [--cwd <dir>] [--json] [--paths] [--mermaid]
                      [--strict] [--max-gates <n>] [--max-loops <n>] [--no-manual-effects]
-                     [--run <n1,n2,...>] [--input <json>] [--max-paths <n>]`;
+                     [--run <n1,n2,...>] [--input <json>] [--outputs <json>] [--from-run <runId>]
+                     [--max-paths <n>]`;
 
 export type ParsedCheckArgs = {
   workflowRef?: string;
@@ -33,6 +35,8 @@ export type ParsedCheckArgs = {
   noManualEffects: boolean;
   runNodes?: string[];
   input?: unknown;
+  outputs?: Record<string, unknown>;
+  fromRun?: string;
   maxPaths?: number;
 };
 
@@ -45,6 +49,7 @@ export type CheckCommandDeps = {
     workflowName: string,
     searchDirs: string[],
   ) => WorkflowApprovalExceptions | undefined;
+  loadRun?: (runId: string) => LoadedWorkflowRun | null;
 };
 
 export function parseCheckArgs(argv: string[]): ParsedCheckArgs {
@@ -61,6 +66,8 @@ export function parseCheckArgs(argv: string[]): ParsedCheckArgs {
   let runNodes: string[] | undefined;
   let input: unknown;
   let hasInput = false;
+  let outputs: Record<string, unknown> | undefined;
+  let fromRun: string | undefined;
   let maxPaths: number | undefined;
 
   for (let i = 0; i < argv.length; i += 1) {
@@ -121,6 +128,25 @@ export function parseCheckArgs(argv: string[]): ParsedCheckArgs {
       } catch (err) {
         throw new Error(`Invalid JSON for --input: ${errorMessage(err)}\n${CHECK_USAGE}`);
       }
+    } else if (arg === "--outputs") {
+      const val = argv[++i];
+      if (val === undefined) throw new Error(`Missing JSON value for --outputs\n${CHECK_USAGE}`);
+      let parsedOutputs: unknown;
+      try {
+        parsedOutputs = JSON.parse(val);
+      } catch (err) {
+        throw new Error(`Invalid JSON for --outputs: ${errorMessage(err)}\n${CHECK_USAGE}`);
+      }
+      if (!parsedOutputs || typeof parsedOutputs !== "object" || Array.isArray(parsedOutputs)) {
+        throw new Error(`--outputs must be a JSON object mapping nodeId -> output\n${CHECK_USAGE}`);
+      }
+      outputs = parsedOutputs as Record<string, unknown>;
+    } else if (arg === "--from-run") {
+      const val = argv[++i];
+      if (!val || val.startsWith("-")) {
+        throw new Error(`Missing run id for --from-run\n${CHECK_USAGE}`);
+      }
+      fromRun = val;
     } else if (arg === "--help" || arg === "-h") {
       throw new Error(CHECK_USAGE);
     } else if (arg.startsWith("-")) {
@@ -146,6 +172,8 @@ export function parseCheckArgs(argv: string[]): ParsedCheckArgs {
     noManualEffects,
     ...(runNodes === undefined ? {} : { runNodes }),
     ...(hasInput ? { input } : {}),
+    ...(outputs === undefined ? {} : { outputs }),
+    ...(fromRun === undefined ? {} : { fromRun }),
     ...(maxPaths === undefined ? {} : { maxPaths }),
   };
 }
@@ -223,16 +251,47 @@ async function checkSingleRef(
     workflowName: string,
     searchDirs: string[],
   ) => WorkflowApprovalExceptions | undefined,
+  loadRun: (runId: string) => LoadedWorkflowRun | null,
 ): Promise<WorkflowInspection> {
   const resolved = await resolve(ref, { cwd: parsed.cwd }, builtinWorkflowCatalog);
   const hasInput = Object.hasOwn(parsed, "input");
-  const probe =
-    parsed.runNodes !== undefined || hasInput
-      ? await runWorkflowProbe(resolved.definition, {
-          nodeIds: parsed.runNodes ?? [],
-          ...(hasInput ? { input: parsed.input } : {}),
-        })
-      : undefined;
+  const shouldProbe =
+    parsed.runNodes !== undefined ||
+    hasInput ||
+    parsed.outputs !== undefined ||
+    parsed.fromRun !== undefined;
+
+  let probe: Awaited<ReturnType<typeof runWorkflowProbe>> | undefined;
+  if (shouldProbe) {
+    let seededInput = parsed.input;
+    let hasSeededInput = hasInput;
+    let seededOutputs: Record<string, unknown> = {};
+    let seededResults: LoadedWorkflowRun["state"]["results"] | undefined;
+
+    if (parsed.fromRun !== undefined) {
+      const prior = loadRun(parsed.fromRun);
+      if (!prior) {
+        throw new Error(`Run "${parsed.fromRun}" not found in local workflow state.`);
+      }
+      if (!hasSeededInput && prior.state.input !== undefined) {
+        seededInput = prior.state.input;
+        hasSeededInput = true;
+      }
+      seededOutputs = { ...prior.state.outputs };
+      seededResults = { ...prior.state.results };
+    }
+
+    if (parsed.outputs) {
+      seededOutputs = { ...seededOutputs, ...parsed.outputs };
+    }
+
+    probe = await runWorkflowProbe(resolved.definition, {
+      nodeIds: parsed.runNodes ?? [],
+      ...(hasSeededInput ? { input: seededInput } : {}),
+      ...(Object.keys(seededOutputs).length > 0 ? { outputs: seededOutputs } : {}),
+      ...(seededResults ? { results: seededResults } : {}),
+    });
+  }
 
   const searchDirs = [parsed.cwd];
   if (resolved.source.kind === "file") {
@@ -252,18 +311,16 @@ async function checkSingleRef(
 }
 
 function exitCodeForInspections(inspections: WorkflowInspection[], strict: boolean): number {
-  let incomplete = false;
   for (const inspection of inspections) {
-    if (inspection.verdict === "UNFIT TO RUN") return 1;
+    if (inspection.verdict === "BLOCKED") return 1;
     if (strict && inspection.findings.some((f) => f.severity === "warn")) return 1;
-    if (inspection.verdict === "INCOMPLETE") incomplete = true;
   }
-  return incomplete ? 3 : 0;
+  return 0;
 }
 
 /**
  * `pi-workflows check [workflow file or name]` — offline static + state-machine
- * path validator with optional on-demand live probe (`--run`).
+ * path validator with optional `--run` execution (seedable via `--outputs` / `--from-run`).
  * Returns 0 on pass, 1 on load/blocker/policy/strict failure, 2 on bad usage.
  */
 export async function runCheckCommand(
@@ -287,6 +344,7 @@ export async function runCheckCommand(
   const resolve = deps.resolve ?? resolveWorkflowRef;
   const discover = deps.discover ?? discoverWorkflows;
   const loadApprovals = deps.loadApprovals ?? loadCommittedApprovals;
+  const loadRun = deps.loadRun ?? ((runId: string) => readWorkflowRun(runId));
 
   try {
     if (parsed.all) {
@@ -299,7 +357,7 @@ export async function runCheckCommand(
       }
       const inspections: WorkflowInspection[] = [];
       for (const wf of discovered) {
-        inspections.push(await checkSingleRef(wf.ref, parsed, resolve, loadApprovals));
+        inspections.push(await checkSingleRef(wf.ref, parsed, resolve, loadApprovals, loadRun));
       }
       if (parsed.json) {
         io.stdout(`${JSON.stringify(inspections, null, 2)}\n`);
@@ -341,7 +399,7 @@ export async function runCheckCommand(
       targetRef = picked;
     }
 
-    const inspection = await checkSingleRef(targetRef, parsed, resolve, loadApprovals);
+    const inspection = await checkSingleRef(targetRef, parsed, resolve, loadApprovals, loadRun);
 
     if (parsed.mermaid) {
       io.stdout(`${renderInspectionMermaid(inspection)}\n`);
@@ -366,166 +424,178 @@ export function formatInspectionReport(
   const typeSummary = Object.entries(inspection.nodeTypes)
     .map(([k, v]) => `${v} ${k}`)
     .join(", ");
+  const titleSuffix = inspection.title ? ` — ${inspection.title}` : "";
+  const statusLabel = inspection.verdict === "PASS" ? "Pass" : "Blocked";
 
-  lines.push(`Verdict:  ${inspection.verdict} — ${inspection.verdictDetail}`);
-  lines.push(`Workflow: ${inspection.name}${inspection.title ? ` — ${inspection.title}` : ""}`);
+  lines.push(`# ${inspection.name}${titleSuffix}`);
+  lines.push("");
+  lines.push(`**Status:** ${statusLabel} — ${inspection.verdictDetail}`);
+  lines.push("");
   lines.push(
-    `Graph:    ${inspection.nodeCount} nodes (${typeSummary}), ${inspection.edgeCount} edges, start=${inspection.startAt}${inspection.maxSteps === undefined ? "" : `, maxSteps=${inspection.maxSteps}`}`,
+    `- **Graph:** ${inspection.nodeCount} nodes (${typeSummary}), ${inspection.edgeCount} edges, start \`${inspection.startAt}\`${inspection.maxSteps === undefined ? "" : `, maxSteps \`${inspection.maxSteps}\``}`,
   );
   lines.push(
-    `Paths:    ${inspection.paths.completionPaths.length} completion, ${inspection.paths.hardstopPaths.length} hardstop${inspection.paths.truncated ? " (truncated)" : ""}, ${inspection.paths.cycles.length} loop(s), terminals=[${inspection.paths.terminalNodes.join(", ")}]`,
+    `- **Paths:** ${inspection.paths.completionPaths.length} completion, ${inspection.paths.hardstopPaths.length} hardstop${inspection.paths.truncated ? " (truncated)" : ""}, ${inspection.paths.cycles.length} loop(s), terminals: ${inspection.paths.terminalNodes.map((n) => `\`${n}\``).join(", ") || "none"}`,
   );
   if (inspection.paths.chokepoints.length > 0) {
-    lines.push(`Chokepoints (every completion path): ${inspection.paths.chokepoints.join(" -> ")}`);
-  }
-
-  // Enforcement & Retries Inventory
-  lines.push("");
-  lines.push("Enforcement & Retries:");
-  if (inspection.enforcement.retryLoops.length === 0) {
-    lines.push("  Loops:    (none)");
-  } else {
-    for (const loop of inspection.enforcement.retryLoops) {
-      lines.push(`  Loop:     ${loop.nodes.join(" -> ")}${loop.hasExit ? "" : " [NO EXIT]"}`);
-    }
-  }
-  if (inspection.enforcement.judges.length === 0) {
-    lines.push("  Judges:   (none)");
-  } else {
-    for (const j of inspection.enforcement.judges) {
-      lines.push(`  Judge:    ${j.nodeId} (${j.kind}: ${j.detail})`);
-    }
-  }
-  lines.push(
-    `  Manual:   ${inspection.enforcement.manualHardstops.length > 0 ? inspection.enforcement.manualHardstops.join(", ") : "(none)"}`,
-  );
-
-  // Known-failure scoreboard (applicable vs inapplicable probes)
-  const applicableChecks = inspection.registry.filter((e) => e.status !== "NOT APPLICABLE");
-  const inapplicableChecks = inspection.registry.filter((e) => e.status === "NOT APPLICABLE");
-  lines.push("");
-  lines.push("Known-Failure Checks:");
-  for (const entry of applicableChecks) {
     lines.push(
-      `  [${entry.status.padEnd(14)}] ${entry.id.padEnd(11)} (${entry.class.padEnd(11)}) ${entry.title} — ${entry.detail}`,
+      `- **Chokepoints:** ${inspection.paths.chokepoints.map((n) => `\`${n}\``).join(" → ")}`,
     );
   }
-  if (inapplicableChecks.length > 0) {
+
+  // Findings first so blockers are immediately visible
+  const errors = inspection.findings.filter((f) => f.severity === "error");
+  const warns = inspection.findings.filter((f) => f.severity === "warn");
+  const infos = inspection.findings.filter((f) => f.severity === "info");
+
+  lines.push("");
+  lines.push("## Findings");
+  if (errors.length === 0 && warns.length === 0 && infos.length === 0) {
     lines.push("");
-    lines.push("Inapplicable Probes:");
-    for (const entry of inapplicableChecks) {
+    lines.push("No issues detected.");
+  } else {
+    if (errors.length > 0) {
+      lines.push("");
+      lines.push(`### Blockers (${errors.length})`);
+      for (const finding of errors) {
+        lines.push(formatFinding(finding));
+      }
+    }
+    if (warns.length > 0) {
+      lines.push("");
+      lines.push(`### Warnings (${warns.length})`);
+      for (const finding of warns) {
+        lines.push(formatFinding(finding));
+      }
+    }
+    if (infos.length > 0) {
+      lines.push("");
+      lines.push(`### Notes (${infos.length})`);
+      for (const finding of infos) {
+        lines.push(formatFinding(finding));
+      }
+    }
+  }
+
+  // Probe trace (only when --run / --input / --outputs / --from-run was used)
+  if (inspection.probe) {
+    lines.push("");
+    lines.push("## Probe");
+    lines.push("");
+    lines.push(
+      `- **Input:** ${inspection.probe.inputValid ? "valid" : `failed (${inspection.probe.inputError ?? "invalid"})`}`,
+    );
+    for (const step of inspection.probe.steps) {
+      const next =
+        step.nextNode === undefined ? "" : ` → ${step.nextNode ? `\`${step.nextNode}\`` : "(end)"}`;
+      const err = step.error ? ` — ${step.error}` : "";
       lines.push(
-        `  [${entry.status.padEnd(14)}] ${entry.id.padEnd(11)} (${entry.class.padEnd(11)}) ${entry.title} — ${entry.detail}`,
+        `- \`${step.nodeId}\`: ${step.outcome} (${step.durationMs}ms, json=${step.jsonRoundTrip}${next})${err}`,
       );
     }
   }
 
-  // Live probe trace (when --run was passed)
-  if (inspection.probe) {
+  // Enforcement & Retries
+  if (
+    inspection.enforcement.retryLoops.length > 0 ||
+    inspection.enforcement.judges.length > 0 ||
+    inspection.enforcement.manualHardstops.length > 0
+  ) {
     lines.push("");
-    lines.push(`Live Probe (input=${inspection.probe.inputValid ? "ok" : "FAILED"}):`);
-    if (!inspection.probe.inputValid) {
-      lines.push(`  input error: ${inspection.probe.inputError ?? "invalid"}`);
+    lines.push("## Enforcement & Retries");
+    lines.push("");
+    for (const loop of inspection.enforcement.retryLoops) {
+      const suffix = loop.hasExit ? "" : " **(no exit)**";
+      lines.push(`- **Loop:** ${loop.nodes.map((n) => `\`${n}\``).join(" → ")}${suffix}`);
     }
-    for (const step of inspection.probe.steps) {
-      const next = step.nextNode === undefined ? "" : ` -> ${step.nextNode ?? "(end)"}`;
-      const err = step.error ? ` | ${step.error}` : "";
+    for (const j of inspection.enforcement.judges) {
+      lines.push(`- **Judge:** \`${j.nodeId}\` (${j.kind}: ${j.detail})`);
+    }
+    if (inspection.enforcement.manualHardstops.length > 0) {
       lines.push(
-        `  - ${step.nodeId}: ${step.outcome} (${step.durationMs}ms, json=${step.jsonRoundTrip}${next})${err}`,
+        `- **Manual effects:** ${inspection.enforcement.manualHardstops.map((n) => `\`${n}\``).join(", ")}`,
       );
     }
   }
 
   // Gates
-  lines.push("");
-  lines.push(`Gates (${inspection.gates.length}):`);
-  if (inspection.gates.length === 0) {
-    lines.push("  (none)");
-  } else {
+  if (inspection.gates.length > 0) {
+    lines.push("");
+    lines.push(`## Gates (${inspection.gates.length})`);
+    lines.push("");
     for (const gate of inspection.gates) {
-      const timeoutLabel = gate.hasTimeout ? "timeout=yes" : "timeout=NONE";
-      const audienceLabel = gate.audience ? ` audience=${gate.audience}` : "";
+      const timeoutLabel = gate.hasTimeout ? "timeout set" : "no timeout";
+      const audienceLabel = gate.audience ? `, audience \`${gate.audience}\`` : "";
       const choicesLabel =
         gate.choices.length > 0
-          ? ` choices=[${gate.choices.map((c) => `${c}->${gate.choiceTargets[c] ?? "MISSING"}`).join(", ")}]`
+          ? `, choices: ${gate.choices.map((c) => `\`${c}\` → ${gate.choiceTargets[c] ? `\`${gate.choiceTargets[c]}\`` : "**missing**"}`).join(", ")}`
           : "";
       lines.push(
-        `  - ${gate.nodeId} (${gate.kind}${audienceLabel}, ${timeoutLabel}${choicesLabel})`,
+        `- \`${gate.nodeId}\` (${gate.kind}${audienceLabel}, ${timeoutLabel}${choicesLabel})`,
       );
     }
   }
 
-  // Effects
-  lines.push("");
-  lines.push(`Effects & Actions (${inspection.effects.length}):`);
-  if (inspection.effects.length === 0) {
-    lines.push("  (none)");
-  } else {
+  // Effects & Actions
+  if (inspection.effects.length > 0) {
+    lines.push("");
+    lines.push(`## Effects & Actions (${inspection.effects.length})`);
+    lines.push("");
     for (const eff of inspection.effects) {
       const effectDesc =
         eff.recovery === "none" ? "no effect" : `${eff.recovery}Effect("${eff.effectType ?? ""}")`;
       const safety = eff.handlesFailure
         ? eff.handlesTimeout
-          ? "failed+timed_out routed"
+          ? "failed + timed_out routed"
           : "failed routed"
         : "hardstop on error";
-      lines.push(`  - ${eff.nodeId} (${eff.actionKind}, ${effectDesc}, ${safety})`);
+      lines.push(`- \`${eff.nodeId}\` (${eff.actionKind}, ${effectDesc}, ${safety})`);
     }
   }
 
   // Agents
-  lines.push("");
-  lines.push(`Agents (${inspection.agents.length}):`);
-  if (inspection.agents.length === 0) {
-    lines.push("  (none)");
-  } else {
+  if (inspection.agents.length > 0) {
+    lines.push("");
+    lines.push(`## Agents (${inspection.agents.length})`);
+    lines.push("");
     for (const ag of inspection.agents) {
       const model = ag.model ? `/${ag.model}` : "";
       const tools =
-        ag.allowedTools === undefined ? "tools=default" : `tools=[${ag.allowedTools.join(",")}]`;
-      const validate = ag.hasValidate ? "validate=yes" : "validate=none";
+        ag.allowedTools === undefined ? "default tools" : `tools: [${ag.allowedTools.join(", ")}]`;
+      const validate = ag.hasValidate ? "validate" : "no validate";
       const safety = ag.handlesFailure ? "failed routed" : "hardstop on error";
-      const remote = ag.remoteHost ? ` remote=${ag.remoteHost}` : "";
+      const remote = ag.remoteHost ? ` @ ${ag.remoteHost}` : "";
       lines.push(
-        `  - ${ag.nodeId}: ${ag.agent}${model}${remote} (${tools}, ${validate}, ${safety})`,
+        `- \`${ag.nodeId}\`: ${ag.agent}${model}${remote} (${tools}, ${validate}, ${safety})`,
       );
     }
   }
 
   // Explicit throws
-  lines.push("");
-  lines.push(`Explicit Throws (${inspection.throws.length}):`);
-  if (inspection.throws.length === 0) {
-    lines.push("  (none detected)");
-  } else {
+  if (inspection.throws.length > 0) {
+    lines.push("");
+    lines.push(`## Explicit Throws (${inspection.throws.length})`);
+    lines.push("");
     for (const t of inspection.throws) {
-      lines.push(`  - ${t.nodeId}.${t.callback}: ${t.snippet}`);
+      lines.push(`- \`${t.nodeId}.${t.callback}\`: \`${t.snippet}\``);
     }
-  }
-
-  // Findings
-  const errors = inspection.findings.filter((f) => f.severity === "error");
-  const warns = inspection.findings.filter((f) => f.severity === "warn");
-  const infos = inspection.findings.filter((f) => f.severity === "info");
-  lines.push("");
-  lines.push(
-    `Findings: ${errors.length} blocker(s), ${warns.length} warning(s), ${infos.length} info`,
-  );
-  for (const finding of [...errors, ...warns, ...infos]) {
-    lines.push(formatFinding(finding));
   }
 
   // Optional exhaustive paths
   if (options.showPaths) {
     lines.push("");
-    lines.push(`Completion Paths (${inspection.paths.completionPaths.length}):`);
-    for (const [idx, p] of inspection.paths.completionPaths.entries()) {
-      lines.push(`  ${idx + 1}. ${formatPath(p.steps)}`);
-    }
+    lines.push(`## Completion Paths (${inspection.paths.completionPaths.length})`);
     lines.push("");
-    lines.push(`Hardstop Paths (${inspection.paths.hardstopPaths.length}):`);
-    for (const [idx, p] of inspection.paths.hardstopPaths.entries()) {
-      lines.push(`  ${idx + 1}. ${formatPath(p.steps)}  [${p.hardstopReason ?? "hardstop"}]`);
+    for (const [idx, p] of inspection.paths.completionPaths.entries()) {
+      lines.push(`${idx + 1}. ${formatPath(p.steps)}`);
+    }
+    if (inspection.paths.hardstopPaths.length > 0) {
+      lines.push("");
+      lines.push(`## Hardstop Paths (${inspection.paths.hardstopPaths.length})`);
+      lines.push("");
+      for (const [idx, p] of inspection.paths.hardstopPaths.entries()) {
+        lines.push(`${idx + 1}. ${formatPath(p.steps)} — *${p.hardstopReason ?? "hardstop"}*`);
+      }
     }
   }
 
@@ -533,12 +603,11 @@ export function formatInspectionReport(
 }
 
 function formatFinding(f: InspectionFinding): string {
-  const tag = f.severity === "error" ? "BLOCK" : f.severity === "warn" ? "WARN " : "INFO ";
-  return `  [${tag}] (${f.code}) ${f.message}`;
+  return `- \`${f.code}\`: ${f.message}`;
 }
 
 function formatPath(steps: Array<{ nodeId: string; via?: string }>): string {
   return steps
-    .map((s, idx) => (idx === 0 ? s.nodeId : `--[${s.via ?? "ok"}]--> ${s.nodeId}`))
+    .map((s, idx) => (idx === 0 ? `\`${s.nodeId}\`` : `—[${s.via ?? "ok"}]→ \`${s.nodeId}\``))
     .join(" ");
 }
