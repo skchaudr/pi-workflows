@@ -1079,6 +1079,7 @@ export class ServerViewStore {
     for (const field of [
       "nodeType",
       "timeoutMs",
+      "maxToolCalls",
       "statusDetail",
       "actionExecution",
       "settingsRoute",

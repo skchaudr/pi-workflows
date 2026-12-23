@@ -708,7 +708,10 @@ describe("workflow server display reducer", () => {
     if (template === undefined) throw new Error("node template missing");
     const nodeCount = 20_000;
     const nodes = Object.fromEntries(
-      Array.from({ length: nodeCount }, (_, index) => [`node-${index}`, template]),
+      Array.from({ length: nodeCount }, (_, index) => [
+        `node-${index}`,
+        index === 0 ? { ...template, maxToolCalls: 12 } : template,
+      ]),
     );
     const edges = Array.from({ length: nodeCount - 1 }, (_, index) => ({
       from: `node-${index}`,
@@ -768,6 +771,7 @@ describe("workflow server display reducer", () => {
       content?: { $artifact?: { sha256?: string } };
     };
     expect(Object.keys(workflow.nodes ?? {})).toHaveLength(256);
+    expect(workflow.nodes?.["node-0"]).toMatchObject({ maxToolCalls: 12 });
     expect(workflow.nodeTotal).toBe(nodeCount);
     expect(workflow.edges).toHaveLength(256);
     expect(workflow.edgeTotal).toBe(nodeCount - 1);
