@@ -18,6 +18,7 @@ import type {
   WorkflowUpdateInput,
   WorkflowUpdateRecord,
 } from "../workflows/types.js";
+import type { StepObserver } from "./jev-shadow.js";
 import type {
   WorkflowRunnerMessageKind,
   WorkflowRunnerStoreOperation,
@@ -44,6 +45,7 @@ export class ServerBackedWorkflowStore implements WorkflowExecutionStore {
     private readonly runId: string,
     private readonly transport: WorkflowRunnerStoreTransport,
     initialRevision = 0,
+    private readonly observer?: StepObserver,
   ) {
     this.revision = initialRevision;
   }
@@ -62,7 +64,9 @@ export class ServerBackedWorkflowStore implements WorkflowExecutionStore {
   }
 
   async prepareRunResume(runId: string): Promise<WorkflowRunState> {
-    return await this.call<WorkflowRunState>("store.prepareRunResume", { runId });
+    const state = await this.call<WorkflowRunState>("store.prepareRunResume", { runId });
+    this.observer?.seed(state.steps);
+    return state;
   }
 
   async readRunState(runId: string): Promise<WorkflowRunState | null> {
@@ -73,11 +77,13 @@ export class ServerBackedWorkflowStore implements WorkflowExecutionStore {
     runId: string,
     transition: WorkflowTransition,
   ): Promise<WorkflowTraceEvent> {
-    return await this.call<WorkflowTraceEvent>(
+    const event = await this.call<WorkflowTraceEvent>(
       "store.commitTransition",
       { runId, transition },
       transition.event.attemptId,
     );
+    if (transition.kind === "finishAttempt") this.observer?.finished(transition.step);
+    return event;
   }
 
   async publishUpdate(

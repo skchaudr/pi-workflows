@@ -601,3 +601,11 @@ The implementation conforms when:
 - large session history does not get copied into repeated runner result blobs;
 - free pages remain reusable when automatic compaction is skipped or fails;
 - real Pi end-to-end tests, repository checks, reviewer checks, and CI pass.
+
+## Jev shadow for failed checks
+
+When an action step fails, or finishes with `ok`, `pass` or `passed` false, a nonzero `exitCode` or a nonempty `failures` list, the runner can ask Jev what caused it: the agent's change, an already broken project, the check itself, or not enough evidence. It asks only when an agent step has completed earlier in the run.
+
+It is a record, never a route. No step waits for the answer, no workflow can read it, and its errors never reach the run. The runner waits at most five seconds for a pending answer before it exits.
+
+It is on when `server/jev-shadow.jsonl` exists in the state directory and the server has `TYPESAFE_API_KEY` or `JEV_API_KEY`. Each line holds the run, the step, Jev's answer and exactly what was sent. Delete the file to turn it off; this needs no restart. While it is on, the last agent step's prompt, the changed file names, and an excerpt of the failure go to TypeSafe, with home folder names and credential-shaped text removed.

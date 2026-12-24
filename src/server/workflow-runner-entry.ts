@@ -28,6 +28,7 @@ import {
   acpxRunStateDir,
   AgentRoutingExecutor,
 } from "./agent-routing-executor.js";
+import { JevShadow } from "./jev-shadow.js";
 import { RpcStepExecutor, type SupervisedProcessRegistry } from "./rpc-executor.js";
 import type { WorkflowRunnerLaunchEnvelope } from "./state.js";
 import { StepActivityBatcher } from "./step-activity.js";
@@ -450,7 +451,17 @@ export async function runWorkflowRunner(): Promise<number> {
       }
       return 1;
     }
-    const store = new ServerBackedWorkflowStore(launch.runId, transport, ready.revision ?? 0);
+    const shadow = await JevShadow.open({
+      stateDirectory: bootstrap.stateDirectory,
+      runId: launch.runId,
+      workflowName: workflow.name,
+    });
+    const store = new ServerBackedWorkflowStore(
+      launch.runId,
+      transport,
+      ready.revision ?? 0,
+      shadow,
+    );
     let runExecutor: AgentStepExecutor;
     let closeRunExecutor: (() => Promise<void>) | undefined;
     const registry = runnerProcessRegistry(transport);
@@ -531,6 +542,7 @@ export async function runWorkflowRunner(): Promise<number> {
       return 0;
     } finally {
       await closeExecutor?.();
+      await shadow?.settle();
     }
   } finally {
     transport.close();
