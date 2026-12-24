@@ -608,4 +608,4 @@ When an action step fails, or finishes with `ok`, `pass` or `passed` false, a no
 
 It is a record, never a route. No step waits for the answer, no workflow can read it, and its errors never reach the run. The runner waits at most five seconds for a pending answer before it exits.
 
-It is on when `server/jev-shadow.jsonl` exists in the state directory and the server has `TYPESAFE_API_KEY` or `JEV_API_KEY`. Each line holds the run, the step, Jev's answer and exactly what was sent. Delete the file to turn it off; this needs no restart. While it is on, the last agent step's prompt, the changed file names, and an excerpt of the failure go to TypeSafe, with home folder names and credential-shaped text removed.
+It is on when `server/jev-shadow.jsonl` exists in the state directory and a key is in `TYPESAFE_API_KEY`, `JEV_API_KEY` or `~/.config/typesafe/key`. Each line holds the run, the step, Jev's answer and exactly what was sent. Delete the file to turn it off; this needs no restart. While it is on, the last agent step's prompt, the changed file names, and an excerpt of the failure go to TypeSafe, with home folder names and credential-shaped text removed.

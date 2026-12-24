@@ -1,4 +1,4 @@
-import { access, appendFile } from "node:fs/promises";
+import { access, appendFile, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { errorMessage } from "../workflows/errors.js";
 import type { WorkflowStepRecord } from "../workflows/types.js";
@@ -56,14 +56,15 @@ export class JevShadow implements StepObserver {
     env?: NodeJS.ProcessEnv;
   }): Promise<JevShadow | undefined> {
     const env = options.env ?? process.env;
-    const key = env.TYPESAFE_API_KEY ?? env.JEV_API_KEY;
     const log = join(options.stateDirectory, JEV_SHADOW_LOG);
-    if (!key) return undefined;
+    let key: string | undefined;
     try {
       await access(log);
+      key = env.TYPESAFE_API_KEY ?? env.JEV_API_KEY ?? (await keyFile(env.HOME));
     } catch {
       return undefined;
     }
+    if (!key) return undefined;
     return new JevShadow(log, key, options.runId, options.workflowName);
   }
 
@@ -120,6 +121,11 @@ export class JevShadow implements StepObserver {
       return { error: errorMessage(error) };
     }
   }
+}
+
+async function keyFile(home: string | undefined): Promise<string | undefined> {
+  if (home === undefined) return undefined;
+  return (await readFile(join(home, ".config/typesafe/key"), "utf8")).trim();
 }
 
 /** An action that failed, or that finished and reported a failure in its output. */

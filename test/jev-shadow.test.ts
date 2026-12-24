@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -51,6 +51,10 @@ describe("Jev shadow", () => {
     expect(await open()).toBeUndefined();
     await writeFile(path.join(directory, JEV_SHADOW_LOG), "");
     expect(await open({})).toBeUndefined();
+    expect(await open({ HOME: directory })).toBeUndefined();
+    await mkdir(path.join(directory, ".config/typesafe"), { recursive: true });
+    await writeFile(path.join(directory, ".config/typesafe/key"), "test\n");
+    expect(await open({ HOME: directory })).toBeDefined();
     expect(await open()).toBeDefined();
   });
 
