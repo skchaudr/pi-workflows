@@ -47,7 +47,8 @@ Propose a mechanism only when the task's real risk calls for it. Explain what tr
 
 - `humanDecision()` before destructive, shared or high-impact effects. Ordinary checkpoints can be answered by the model.
 - A fresh read-only review for large or subtle changes.
-- Verification depth to match the stage: compile, targeted tests, full suite before landing.
+- **Tests do not block by default.** Only make a test or suite a blocking gate if you can explicitly argue why every test in it must block (a real functional invariant, not implementation details pinned by AI-generated tests). If you cannot make that argument, leave it out of the blocking path or report it non-blocking.
+- Keep inner-loop checks fast and scoped to what changed (e.g., debug checks/tests); reserve `--release` builds for final build, live review, and install.
 - A diff-scope check or branch guard where stray edits or `main` commits have happened before.
 - A protected or deterministic check, never a polite instruction, for anything that must not happen.
 

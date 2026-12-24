@@ -22,6 +22,18 @@ Read these before you design, change or launch a workflow. Each one cost a real 
     must pass on the base before it can gate the change.
   - Never make the user regenerate accepted work. Start from the saved output instead.
 
+- **2026-12-24, `hub-tui` panel rebuild.** Run `20261224T172846800Z-hub-tui-c60b8fff` gated
+  `BUILD` → live `review` on broad `--release` unit tests (`views::*` + `grok-acpx-acp`). Two
+  rounds (~14 minutes + 2 extra `integrate` loops) blocked on 5 stale UI tests and 1 flaky
+  unrelated socket test for zero real catches, while live `review` caught the actual UI bugs.
+
+  Rules from it:
+  - Tests do not block a workflow by default. Every test in a blocking gate must have an explicit
+    argument for why it *must* block (a real functional invariant, not AI-generated tests pinned
+    to implementation details). If you cannot make that argument, it cannot block.
+  - Do not run `--release` test compiles inside an inner repair loop; keep inner-loop checks in
+    debug mode and run `--release` once for final build/review/install.
+
 Add a dated entry here for each event like this, and cite its record.
 
 ## Checks
