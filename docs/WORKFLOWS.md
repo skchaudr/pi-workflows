@@ -244,6 +244,12 @@ agent({
 `assistantMessage({ maxChars: 2_000 })`. It cannot be combined with `validate`
 because an invalid response is already visible and must not be retried.
 
+With `agent: "claude"` the reply comes from the step's own acpx session, so it works headless and
+appears as live text while Claude writes it. Use it for steps that return code: a submitted output
+is shown only once it is complete. The output is the text after the step's last tool call. A reply
+cut off at the model's output limit is continued in the same session. Check the text in a following
+compute step.
+
 For submitted output, the engine appends the existing workflow-tool contract.
 The server checks the durable transport identifiers, stores a `validating`
 submission, and starts a supervised runner. In that runner, the output passes
@@ -384,8 +390,8 @@ agent({
 - **Rejected when the workflow loads:** `agent: "pi"`, because acpx's Pi agent cannot receive the
   `workflow` tool; omit `agent` for Pi steps. Any other agent whose harness pi-workflows cannot
   set, such as `grok-build`, because it would run on that machine's interactive settings. `agent`
-  without `allowedTools`. `agy` without `maxToolCalls`, and `maxToolCalls` on any agent but `agy` or `claude`, or on `claude` together with `remote`. `model` without `agent`. An empty `agent` or `model`. `agent` together
-  with `assistantMessage()` (the response must come from an origin Pi session). `remote` without
+  without `allowedTools`. `agy` without `maxToolCalls`, and `maxToolCalls` on any agent but `agy` or `claude`, or on `claude` together with `remote`. `model` without `agent`. An empty `agent` or `model`. `agy` together
+  with `assistantMessage()`. `remote` without
   `agent`, with any agent but `claude`, or with a missing or malformed `host` or `cwd` (a `host`
   that starts with `-` or contains spaces, a relative `cwd`). A `remote` that is not an object, an
   unknown field in `remote`, and a malformed `agentCommand` (not a nonempty list of nonempty

@@ -358,7 +358,8 @@ export class WorkflowEngine {
       state.currentNodeStartedAt !== undefined &&
       (interruptedNode?.nodeType === "checkpoint" ||
         (interruptedNode?.nodeType === "agent" &&
-          (assistantMessageConfig(interruptedNode) !== undefined ||
+          ((interruptedNode.agent === undefined &&
+            assistantMessageConfig(interruptedNode) !== undefined) ||
             options.resumeInteractionAttemptId === state.currentAttemptId)))
     ) {
       const resumedSettings = await this.persistedSettingsBinding(state);
@@ -1300,7 +1301,7 @@ export class WorkflowEngine {
   ): Promise<NodeExecution> {
     const assistant = assistantMessageConfig(node);
     if (assistant !== undefined) {
-      if (this.executor.assistantMessageMode === "park") {
+      if (node.agent === undefined && this.executor.assistantMessageMode === "park") {
         state.statusDetail = "waiting for origin Pi session";
         await this.persist(runId, state, {
           scope: "agent",
@@ -1312,7 +1313,8 @@ export class WorkflowEngine {
         this.parked = true;
         throw new RunParkedError();
       }
-      if (this.executor.assistantMessageMode !== "visible") {
+      // A step with an agent replies in its own acpx session; only Pi steps need the origin session.
+      if (node.agent === undefined && this.executor.assistantMessageMode !== "visible") {
         throw new Error("Assistant completion requires an origin Pi session");
       }
     }

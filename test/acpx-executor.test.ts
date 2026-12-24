@@ -241,6 +241,79 @@ async function setup(
   return { executor, factory, runtime: () => runtime! };
 }
 
+describe("a step that answers with its visible reply", () => {
+  const text = (value: string): AcpRuntimeEvent => ({ type: "text_delta", text: value });
+  const replyRequest = (extra: Partial<AgentStepRequest["contract"]> = {}, more = {}) => {
+    const request = makeRequest(more);
+    const { expectedOutput: _unused, ...contract } = request.contract;
+    return {
+      ...request,
+      contract: { ...contract, completion: "assistant" as const, allowedTools: [], ...extra },
+    };
+  };
+  const signal = () => new AbortController().signal;
+
+  it("streams the reply as it is written and returns the text after the last tool call", async () => {
+    const seen: StepActivityBody[] = [];
+    const { executor, runtime } = await setup(
+      [],
+      {},
+      {
+        events: [
+          text("Let me look."),
+          { type: "tool_call", text: "Read", toolCallId: "t1", title: "Read" },
+          { type: "text_delta", text: "hmm", stream: "thought" },
+          text("pub fn "),
+          text("ok() {}"),
+        ],
+      },
+    );
+    const result = await executor.runAgentStep(
+      replyRequest({}, { onActivity: (body: StepActivityBody) => seen.push(body) }),
+      signal(),
+    );
+    expect(result.output).toBe("pub fn ok() {}");
+    expect(seen.filter((b) => b.kind === "text").map((b) => b.text)).toEqual([
+      "Let me look.",
+      "pub fn ",
+      "ok() {}",
+    ]);
+    // Nothing tells it to submit, and its own session does not offer the tool.
+    expect(runtime().texts).toEqual(["Work out 2+2."]);
+    expect(runtime().sessions[0]!.sessionOptions?.allowedTools).toEqual([]);
+  });
+
+  it("continues a reply cut off at the output limit in the same session", async () => {
+    const cut: Behaviour = async () => ({ status: "completed", stopReason: "max_tokens" });
+    const { executor, runtime } = await setup([cut], {}, { events: [text("ab")] });
+    const result = await executor.runAgentStep(replyRequest(), signal());
+    expect(result.output).toBe("abab");
+    expect(runtime().sessions).toHaveLength(1);
+    expect(runtime().texts[1]).toContain("Continue from the exact character");
+  });
+
+  it("asks again for a missing reply, then fails", async () => {
+    const { executor, runtime } = await setup([]);
+    await expect(executor.runAgentStep(replyRequest(), signal())).rejects.toThrow(
+      /without a visible reply/,
+    );
+    expect(runtime().texts).toHaveLength(MAX_SUBMISSION_REMINDERS + 1);
+  });
+
+  it("refuses a submit call and a reply above maxChars", async () => {
+    let answer: ToolAnswer | undefined;
+    const submits: Behaviour = async (call) => void (answer = await call(submit("x")));
+    const first = await setup([submits], {}, { events: [text("fine")] });
+    expect((await first.executor.runAgentStep(replyRequest(), signal())).output).toBe("fine");
+    expect(answer).toMatchObject({ isError: true });
+    expect(answer!.text).toContain("normal visible reply");
+    const second = await setup([], {}, { events: [text("too long")] });
+    await expect(
+      second.executor.runAgentStep(replyRequest({ maxOutputChars: 3 }), signal()),
+    ).rejects.toThrow(/8 characters, above the configured limit of 3/);
+  });
+});
+
 describe("AcpxStepExecutor", () => {
   it("enforces tool allowlists and does not claim assistant completion", async () => {
     const { executor } = await setup([]);

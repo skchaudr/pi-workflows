@@ -46,6 +46,9 @@ export const TOOL_CALL_BUDGET_AGENTS: readonly HarnessControlledAgent[] = ["clau
 /** Agents whose steps can share one session: Claude, whose step limits a mod enforces per step. */
 const SHARED_SESSION_AGENTS: readonly string[] = ["claude"];
 
+/** Agents whose visible reply can be a step's output (`assistantMessage()`). */
+const REPLY_AGENTS: readonly string[] = ["claude"];
+
 export function isHarnessControlledAgent(agent: string): agent is HarnessControlledAgent {
   return (HARNESS_CONTROLLED_AGENTS as readonly string[]).includes(agent);
 }
@@ -194,7 +197,7 @@ function assertValidAgentRouting(node: AgentNodeDefinition, nodeId: string): voi
       `node ${nodeId} sets agent ${JSON.stringify(node.agent)} without allowedTools: list the agent tools the step may use, for example ["Read", "Grep", "Glob"], or [] for only the workflow tool`,
     );
   }
-  if (typeof node.expectedOutput === "object") {
+  if (typeof node.expectedOutput === "object" && !REPLY_AGENTS.includes(node.agent)) {
     fail(
       `node ${nodeId} sets agent ${JSON.stringify(node.agent)}, which does not support assistantMessage() completion: remove assistantMessage() or agent`,
     );

@@ -132,10 +132,21 @@ describe("agent and model on a step: validation", () => {
     );
   });
 
-  it("rejects agent with assistantMessage(), naming the step and the feature", () => {
-    const message = nodeError(
+  it("accepts assistantMessage() on claude and rejects it on agy, naming the step", () => {
+    expect(() =>
       oneStep(
         agent({ prompt, agent: "claude", allowedTools: [], expectedOutput: assistantMessage() }),
+      )(),
+    ).not.toThrow();
+    const message = nodeError(
+      oneStep(
+        agent({
+          prompt,
+          agent: "agy",
+          allowedTools: [],
+          maxToolCalls: 1,
+          expectedOutput: assistantMessage(),
+        }),
       ),
     );
     expect(message).toContain("node review");
@@ -601,14 +612,35 @@ describe("AgentRoutingExecutor", () => {
     }
   });
 
-  it("refuses an agent request that needs assistant completion", async () => {
-    const acpx = new Map<string, FakeExecutor>();
-    const router = routing(new FakeExecutor("run", answerWith("run")), acpx);
-    const signal = new AbortController().signal;
-    await expect(
-      router.runAgentStep(request({ agent: "claude" }, { completion: "assistant" }), signal),
-    ).rejects.toThrow(/"step" sets agent "claude", which does not support assistantMessage\(\)/);
-    expect(acpx.size).toBe(0);
+  it("runs a claude step that answers with its reply on acpx, without an origin session", async () => {
+    const reply = "pub fn ok() -> bool { true }";
+    for (const mode of ["unsupported", "park", "visible"] as const) {
+      const { state } = await new WorkflowEngine({
+        executor: new AgentRoutingExecutor(
+          new FakeExecutor("run", answerWith("run"), { assistantMessageMode: mode }),
+          () => new FakeExecutor("acpx", async () => ({ output: reply })),
+        ),
+        databasePath: await makeStateDatabasePath(`routing-reply-${mode}`),
+      }).run(
+        defineWorkflow({
+          name: "reply",
+          startAt: "write",
+          nodes: {
+            write: agent({
+              prompt,
+              agent: "claude",
+              allowedTools: [],
+              expectedOutput: assistantMessage(),
+            }),
+            read: compute({ run: ({ outputs }) => ({ code: outputs.write }) }),
+          },
+          edges: [{ from: "write", to: "read" }],
+        }),
+        {},
+      );
+      expect(state.status).toBe("completed");
+      expect(state.finalOutput).toEqual({ code: reply });
+    }
   });
 
   it("builds the real acpx executor with the run's cwd, a state folder inside the run's, and the model", () => {

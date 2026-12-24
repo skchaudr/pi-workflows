@@ -48,9 +48,8 @@ export function acpxExecutorFactory(
 /**
  * Sends a step that names an `agent` to an acpx executor and every other step to the run's own
  * executor, untouched. The capability flags are the run's own executor's: they describe the steps
- * without an agent, which are the only steps that reach it. A step with an agent never has
- * assistant-message completion; workflow validation refuses it and this executor refuses it again
- * for a definition built some other way. The acpx executor enforces an agent step's allowlist.
+ * without an agent, which are the only steps that reach it. The acpx executor enforces an agent
+ * step's allowlist, and takes a Claude step's visible reply when it has assistant-message completion.
  *
  * `close()` cancels every running acpx step, which cancels its turn and leaves no agent process,
  * so a runner that is told to stop can end a run in the middle of an acpx step.
@@ -77,7 +76,6 @@ export class AgentRoutingExecutor implements AgentStepExecutor {
 
   async runAgentStep(request: AgentStepRequest, signal: AbortSignal): Promise<AgentStepSubmission> {
     if (request.agent === undefined) return await this.runExecutor.runAgentStep(request, signal);
-    refuseUnsupported(request, request.agent);
     const step = this.acpx(request.agent, request.model, request.remote).runAgentStep(
       request,
       AbortSignal.any([signal, this.shutdown.signal]),
@@ -99,11 +97,4 @@ export class AgentRoutingExecutor implements AgentStepExecutor {
     await Promise.allSettled(this.running);
     await this.acpx.close?.();
   }
-}
-
-function refuseUnsupported(request: AgentStepRequest, agent: string): void {
-  if (request.contract.completion !== "assistant") return;
-  throw new Error(
-    `Workflow step ${JSON.stringify(request.contract.nodeId)} sets agent ${JSON.stringify(agent)}, which does not support assistantMessage() completion`,
-  );
 }

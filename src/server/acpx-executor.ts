@@ -236,8 +236,10 @@ async function writeAgySettings(): Promise<void> {
  * Every step states its harness: the session gets the step's `allowedTools` plus the workflow
  * tool, the agent is put in an explicit permission mode, and acpx denies every other permission
  * request. A step without `allowedTools`, or on an agent pi-workflows cannot set up, is refused.
- * Assistant-message completion needs an origin Pi session, so `assistantMessageMode` is
- * "unsupported".
+ * A Claude step with `assistantMessage()` answers with its visible reply instead, so the answer is
+ * streamed as live text while it is written. The reply is the text after the step's last tool call.
+ * A reply cut off at the model's output limit continues in the same session. `assistantMessageMode`
+ * stays "unsupported": it describes steps that need an origin Pi session.
  */
 export class AcpxStepExecutor implements AgentStepExecutor {
   readonly assistantMessageMode = "unsupported" as const;
@@ -294,7 +296,12 @@ export class AcpxStepExecutor implements AgentStepExecutor {
       );
     }
     // A shared session is created once, for every step that names it, so it gets all their tools.
-    const tools = [...(session?.allowedTools ?? allowedTools), harness.workflowTool];
+    // A fresh session that answers with its reply has no use for the workflow tool.
+    const replies = request.contract.completion === "assistant";
+    const tools = [
+      ...(session?.allowedTools ?? allowedTools),
+      ...(replies && session === undefined ? [] : [harness.workflowTool]),
+    ];
     const calls =
       maxToolCalls === undefined || !harness.decidesEachCall
         ? undefined
@@ -595,6 +602,8 @@ class AcpxStep {
   private closed = false;
   /** The step ended without a submission after its reminders; the session itself is fine. */
   private unsubmitted = false;
+  /** Visible text of the current turn since its last tool call. */
+  private reply = "";
   /** The step failed in a way that may have left its shared session unusable. */
   private broken = false;
 
@@ -708,10 +717,24 @@ class AcpxStep {
     if (this.options.model !== undefined) {
       await runtime.setModel({ handle, model: this.options.model });
     }
+    if (contract.completion === "assistant") {
+      const reply = await this.driveReply(runtime, handle);
+      return {
+        output: reply,
+        assistantMessage: {
+          sha256: crypto.createHash("sha256").update(reply).digest("hex"),
+          ...(contract.maxOutputChars === undefined ? {} : { maxChars: contract.maxOutputChars }),
+        },
+        ...(sessionKey === undefined
+          ? {}
+          : { toolCalls: await host.countCalls(contract.attemptId) }),
+      };
+    }
     let text = `${this.request.prompt}\n\n${TOOL_NOTE}`;
     for (let reminders = 0; ; reminders++) {
       this.assertOpen();
-      const submitted = await this.runTurn(runtime, handle, text);
+      await this.runTurn(runtime, handle, text);
+      const submitted = this.accepted;
       if (submitted !== undefined) {
         return {
           output: submitted.value,
@@ -728,12 +751,41 @@ class AcpxStep {
     }
   }
 
-  /** Run one turn; resolves with the accepted submission, or undefined when the turn ended without one. */
+  /** Run turns until the step has a whole reply: one cut off at the output limit is continued. */
+  private async driveReply(runtime: AcpxStepRuntime, handle: AcpRuntimeHandle): Promise<string> {
+    const { nodeId, maxOutputChars } = this.request.contract;
+    let reply = "";
+    let text = this.request.prompt;
+    for (let extraTurns = 0; ; extraTurns++) {
+      this.assertOpen();
+      const stopReason = await this.runTurn(runtime, handle, text);
+      reply += this.reply;
+      const cutOff = stopReason === "max_tokens";
+      if (!cutOff && reply.trim() !== "") break;
+      if (extraTurns >= MAX_SUBMISSION_REMINDERS) {
+        this.unsubmitted = true;
+        throw new Error(
+          `Workflow step ${JSON.stringify(nodeId)} ended ${cutOff ? "with its reply still cut off" : "without a visible reply"} from agent ${this.options.agent} after ${MAX_SUBMISSION_REMINDERS} more turns`,
+        );
+      }
+      text = cutOff ? CONTINUE_REPLY : MISSING_REPLY;
+    }
+    if (maxOutputChars !== undefined && reply.length > maxOutputChars) {
+      this.unsubmitted = true;
+      throw new Error(
+        `Workflow step ${JSON.stringify(nodeId)} replied with ${reply.length} characters, above the configured limit of ${maxOutputChars}`,
+      );
+    }
+    return reply;
+  }
+
+  /** Run one turn to its end, or until a submission is accepted; resolves with its stop reason. */
   private async runTurn(
     runtime: AcpxStepRuntime,
     handle: AcpRuntimeHandle,
     text: string,
-  ): Promise<{ value: unknown } | undefined> {
+  ): Promise<string | undefined> {
+    this.reply = "";
     const turn = runtime.startTurn({
       handle,
       text,
@@ -743,7 +795,13 @@ class AcpxStep {
     });
     this.turn = turn;
     this.turnFinished = false;
-    const finished = finishTurn(turn, this.request.onActivity, () => this.reportingLive());
+    const replies = this.request.contract.completion === "assistant";
+    const finished = finishTurn(
+      turn,
+      this.request.onActivity,
+      () => this.reportingLive(),
+      replies ? (event) => this.collectReply(event) : undefined,
+    );
     finished.then(
       () => (this.turnFinished = true),
       () => (this.turnFinished = true),
@@ -752,10 +810,17 @@ class AcpxStep {
     if (this.failure !== undefined) throw this.failure;
     if (this.accepted !== undefined) {
       await this.cancelTurn("workflow step accepted");
-      return this.accepted;
+      return undefined;
     }
-    this.throwIfTurnBroke(outcome as AcpRuntimeTurnResult);
-    return undefined;
+    const result = outcome as AcpRuntimeTurnResult;
+    this.throwIfTurnBroke(result);
+    return result.status === "completed" ? result.stopReason : undefined;
+  }
+
+  /** Keep the text after the last tool call: what comes before it is narration, not the answer. */
+  private collectReply(event: AcpRuntimeEvent): void {
+    if (event.type === "tool_call") this.reply = "";
+    if (event.type === "text_delta" && event.stream !== "thought") this.reply += event.text;
   }
 
   /** Answer one ACP permission request through the gate's backstop and show the decision. */
@@ -836,6 +901,12 @@ class AcpxStep {
       return {
         ok: false,
         text: `requestId ${JSON.stringify(input.requestId)} does not belong to this step. The pending requestId is ${JSON.stringify(requestId)}.`,
+      };
+    }
+    if (input.action === "submit" && this.request.contract.completion === "assistant") {
+      return {
+        ok: false,
+        text: "This step's answer is your normal visible reply. Do not submit; write the answer as your reply.",
       };
     }
     if (this.accepted !== undefined) {
@@ -954,6 +1025,11 @@ class AcpxStep {
 const TOOL_NOTE =
   'The `workflow` tool named above is served by the MCP server "workflow". Your client may list it as workflow__workflow or mcp__workflow__workflow; call that tool, not any built-in tool with a similar name.';
 
+const CONTINUE_REPLY =
+  "Your reply was cut off at the output limit. Continue from the exact character where it stopped. Do not repeat anything, and add no introduction.";
+const MISSING_REPLY =
+  "The workflow step has no visible reply from you yet. Write the complete answer now as your normal reply.";
+
 function reminderPrompt(request: AgentStepRequest): string {
   const { requestId, nodeId, expectedOutput } = request.contract;
   return [
@@ -974,13 +1050,16 @@ async function finishTurn(
   turn: AcpRuntimeTurn,
   onActivity: ((body: StepActivityBody) => void) | undefined,
   isStepLive: () => boolean,
+  collect: ((event: AcpRuntimeEvent) => void) | undefined,
 ): Promise<AcpRuntimeTurnResult> {
   try {
     for await (const event of turn.events) {
+      collect?.(event);
       if (isStepLive()) reportTurnEvent(onActivity, event);
     }
-  } catch {
-    // The turn result below is the canonical outcome.
+  } catch (error) {
+    // The turn result below is the canonical outcome, unless the events themselves are the answer.
+    if (collect !== undefined) throw error;
   }
   return await turn.result;
 }

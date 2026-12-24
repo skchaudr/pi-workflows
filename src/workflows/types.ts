@@ -157,8 +157,8 @@ type AgentNodeBase = WorkflowNodeCommon & {
   allowedTools?: string[];
   /**
    * Name of the acpx agent that runs this step: one of `HARNESS_CONTROLLED_AGENTS`. Omit it to run
-   * on the run's own Pi (interactive session or headless child). Needs `allowedTools`; cannot be
-   * combined with assistantMessage().
+   * on the run's own Pi (interactive session or headless child). Needs `allowedTools`. Only
+   * `claude` can be combined with assistantMessage().
    */
   agent?: string;
   /** Model to select on `agent` before the step runs. Needs `agent`. */
