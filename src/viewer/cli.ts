@@ -10,7 +10,12 @@ import { serverLockPath, stopRecordedServer } from "../server/lock.js";
 import type { JsonValue } from "../state/json.js";
 import { verifyInactiveBackup } from "./backup.js";
 import { runCheckCommand } from "./check-command.js";
-import { firstSubscriptionEvent, runRunCommand, type RunCommandClient } from "./run-command.js";
+import {
+  firstSubscriptionEvent,
+  runMessageCommand,
+  runRunCommand,
+  type RunCommandClient,
+} from "./run-command.js";
 import { runStartCommand, type StartCommandClient, type StartCommandIo } from "./start-command.js";
 import { renderClientView, runViewer } from "./tui.js";
 
@@ -30,6 +35,7 @@ Usage:
   pi-workflows pause <runId> [--json]
   pi-workflows resume <runId> [--json]
   pi-workflows cancel <runId> [--json]
+  pi-workflows message <runId> <text> [--queue] [--json]
   pi-workflows resource-managers
   pi-workflows resource-manager <resource-manager> <key>
   pi-workflows state status
@@ -59,12 +65,15 @@ export type CliArgs = {
   verifyBackup?: string;
   pruneBefore?: string;
   pruneApply?: boolean;
+  /** `message`: the operator's text, and whether it waits for the current turn (`--queue`). */
+  messageText?: string;
+  queue?: boolean;
   once: boolean;
   json: boolean;
   piArgs?: string[] | undefined;
 };
 
-const JSON_COMMANDS = ["herdr", "runs", "run", "pause", "resume", "cancel"];
+const JSON_COMMANDS = ["herdr", "runs", "run", "pause", "resume", "cancel", "message"];
 const RUN_ID_COMMANDS = ["run", "pause", "resume", "cancel"];
 
 export function parseCliArgs(argv: string[]): CliArgs {
@@ -78,6 +87,7 @@ export function parseCliArgs(argv: string[]): CliArgs {
       "pause",
       "resume",
       "cancel",
+      "message",
       "resource-managers",
       "resource-manager",
       "state",
@@ -95,6 +105,7 @@ export function parseCliArgs(argv: string[]): CliArgs {
   let backupDestination: string | undefined;
   let pruneApply = false;
   let pruneDryRun = false;
+  let queue = false;
   const positionals: string[] = [];
   const piArgs: string[] = [];
 
@@ -106,6 +117,7 @@ export function parseCliArgs(argv: string[]): CliArgs {
     else if (arg === "--apply") pruneApply = true;
     else if (arg === "--dry-run") pruneDryRun = true;
     else if (arg === "--once") once = true;
+    else if (arg === "--queue" && command === "message") queue = true;
     else if (arg === "--json") json = true;
     else if (arg === "--help" || arg === "-h") return { command: "help", once, json };
     else if (arg === "--") piArgs.push(...args.splice(0));
@@ -114,7 +126,21 @@ export function parseCliArgs(argv: string[]): CliArgs {
   }
 
   if (json && !JSON_COMMANDS.includes(command)) {
-    throw new Error("--json is available only for herdr, runs, run, pause, resume, and cancel");
+    throw new Error(
+      "--json is available only for herdr, runs, run, pause, resume, cancel, and message",
+    );
+  }
+  if (command === "message") {
+    const [runId, text] = positionals;
+    if (
+      positionals.length !== 2 ||
+      runId === undefined ||
+      text === undefined ||
+      text.trim() === ""
+    ) {
+      throw new Error("message requires <runId> and <text>");
+    }
+    return { command, runId, messageText: text, queue, once, json };
   }
   if (command === "server") {
     if (project !== undefined) throw new Error("The global server does not accept --project");
@@ -226,6 +252,16 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
   if (args.command === "help") {
     process.stdout.write(USAGE);
     return 0;
+  }
+  if (args.command === "message") {
+    return await runMessageCommand(
+      args.runId as string,
+      args.messageText as string,
+      args.queue === true ? "queue" : "interrupt",
+      args.json,
+      cliIo(),
+      { connect: connectForRuns },
+    );
   }
   if (
     ["pause", "resume", "cancel"].includes(args.command) ||

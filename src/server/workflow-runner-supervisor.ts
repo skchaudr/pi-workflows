@@ -10,6 +10,7 @@ import {
   encodeRunnerLine,
   parseRunnerMessage,
   type WorkflowRunnerMessage,
+  type WorkflowRunnerPush,
   type WorkflowRunnerResponse,
 } from "./workflow-runner-protocol.js";
 
@@ -67,6 +68,11 @@ export class WorkflowRunnerSupervisor {
         ),
       },
     });
+  }
+
+  /** Send the runner an unasked frame; false when the runner is not there to read it. */
+  async push(frame: WorkflowRunnerPush): Promise<boolean> {
+    return await this.supervisor.push(encodeRunnerLine(frame));
   }
 
   async wait(): Promise<WorkflowRunnerResult> {

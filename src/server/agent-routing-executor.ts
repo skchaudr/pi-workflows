@@ -9,12 +9,23 @@ import type {
 import {
   AcpxSessionPool,
   AcpxStepExecutor,
+  OperatorInbox,
   type AcpxStepExecutorOptions,
+  type OperatorMessage,
 } from "./acpx-executor.js";
 
 /** Where a run keeps the acpx session records of its steps: inside the server's state, per run. */
 export function acpxRunStateDir(serverStateDirectory: string, runId: string): string {
   return path.join(serverStateDirectory, "acpx", runId);
+}
+
+/** A step executor that also takes the step's operator messages (`step.message`). */
+export interface AcpxRoutedExecutor extends AgentStepExecutor {
+  runAgentStep(
+    request: AgentStepRequest,
+    signal: AbortSignal,
+    inbox?: OperatorInbox,
+  ): Promise<AgentStepSubmission>;
 }
 
 /**
@@ -25,7 +36,7 @@ export type AcpxExecutorFactory = ((
   agent: string,
   model: string | undefined,
   remote?: RemoteAgentTarget,
-) => AgentStepExecutor) & { close?: () => Promise<void> };
+) => AcpxRoutedExecutor) & { close?: () => Promise<void> };
 
 /** An acpx executor whose cwd, state folder and process registry come from the run. */
 export function acpxExecutorFactory(
@@ -57,6 +68,8 @@ export function acpxExecutorFactory(
 export class AgentRoutingExecutor implements AgentStepExecutor {
   private readonly shutdown = new AbortController();
   private readonly running = new Set<Promise<unknown>>();
+  /** The operator inbox of each acpx step running now. */
+  private readonly inboxes = new Set<OperatorInbox>();
 
   readonly assistantMessageMode?: "visible" | "park" | "unsupported";
   readonly preservesActiveTimeBudget?: boolean;
@@ -76,16 +89,29 @@ export class AgentRoutingExecutor implements AgentStepExecutor {
 
   async runAgentStep(request: AgentStepRequest, signal: AbortSignal): Promise<AgentStepSubmission> {
     if (request.agent === undefined) return await this.runExecutor.runAgentStep(request, signal);
+    const inbox = new OperatorInbox();
     const step = this.acpx(request.agent, request.model, request.remote).runAgentStep(
       request,
       AbortSignal.any([signal, this.shutdown.signal]),
+      inbox,
     );
     this.running.add(step);
+    this.inboxes.add(inbox);
     try {
       return await step;
     } finally {
       this.running.delete(step);
+      this.inboxes.delete(inbox);
     }
+  }
+
+  /**
+   * Hand an operator message to every acpx step running now; returns how many took it. Steps on
+   * the run's own executor take no messages.
+   */
+  message(message: OperatorMessage): number {
+    for (const inbox of this.inboxes) inbox.push(message);
+    return this.inboxes.size;
   }
 
   /**

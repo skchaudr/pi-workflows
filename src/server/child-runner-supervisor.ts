@@ -90,6 +90,18 @@ export class ChildRunnerSupervisor<Message, Response> {
     }
   }
 
+  /**
+   * Write a frame the runner did not ask for (a push frame) to its stdin. False when the runner is
+   * not running, so nobody can read it.
+   */
+  async push(frame: Buffer): Promise<boolean> {
+    const child = this.child;
+    if (child === null || child.stdin.destroyed || this.stopping !== null) return false;
+    if (child.exitCode !== null || child.signalCode !== null) return false;
+    if (!child.stdin.write(frame)) await once(child.stdin, "drain");
+    return true;
+  }
+
   async wait(): Promise<SupervisedRunnerResult> {
     return await this.exitPromise;
   }

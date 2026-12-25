@@ -133,10 +133,11 @@ import {
 import { StepActivityHub, stepActivityFrames, type StepActivityListener } from "./step-activity.js";
 import { ServerViewStore, WORKFLOW_PAGE_KINDS, type WorkflowPageKind } from "./view.js";
 import { boundRunnerResponse, readRunnerContentChunk } from "./workflow-runner-content.js";
-import type {
-  WorkflowRunnerMessage,
-  WorkflowRunnerResponse,
-  WorkflowRunnerCommand,
+import {
+  WORKFLOW_RUNNER_PUSH_SCHEMA,
+  type WorkflowRunnerMessage,
+  type WorkflowRunnerResponse,
+  type WorkflowRunnerCommand,
 } from "./workflow-runner-protocol.js";
 import { WorkflowRunnerSupervisor } from "./workflow-runner-supervisor.js";
 
@@ -191,6 +192,8 @@ type ActiveRun = {
   exiting: boolean;
   workflowLoadFailure?: string;
   control?: "cancel" | "pause" | "handoff";
+  /** `run.resume` arrived while this runner was stopping for a pause: resume once it has exited. */
+  resumeAfterPause?: boolean;
   claimLost?: boolean;
   contentDigests: Set<string>;
 };
@@ -943,6 +946,10 @@ export class WorkflowServer {
             ? clientResponse(request.requestId, "notFound", undefined, "Workflow content not found")
             : clientResponse(request.requestId, "accepted", content);
         }
+        case "step.message":
+          // Not a ledger command: delivery is an in-memory push to the live runner, and a
+          // repeated message is a new message.
+          return await this.sendStepMessage(request);
         case "workflowMessage.reportBranch":
           return this.reportWorkflowBranch(connection, request);
         case "workflowTurn.report":
@@ -1813,6 +1820,8 @@ export class WorkflowServer {
         const active = this.activeRuns.get(runId);
         if (active !== undefined) {
           if (active.control === "pause") {
+            // A later pause wins over a resume that was waiting for the runner to stop.
+            active.resumeAfterPause = false;
             return {
               outcome: "adopted",
               receipt: {
@@ -1903,6 +1912,23 @@ export class WorkflowServer {
             },
           };
         }
+        const stopping = this.activeRuns.get(runId);
+        if (stopping?.control === "pause") {
+          // The pause is committed and its runner is still exiting. Clear it once the runner is
+          // gone, so the run is not left parked when that runner exits.
+          stopping.resumeAfterPause = true;
+          return {
+            outcome: "accepted",
+            receipt: {
+              runId,
+              status: "queued",
+              resumable: true,
+              alreadyRunning: false,
+              resumeAfterPause: true,
+              detail: "The run resumes as soon as its paused runner has stopped.",
+            },
+          };
+        }
         if (this.activeRuns.has(runId) || this.pendingRunClaims.has(runId)) {
           return {
             outcome: "adopted",
@@ -1989,6 +2015,7 @@ export class WorkflowServer {
       case "state.verify":
       case "state.backup":
       case "state.prune":
+      case "step.message":
         throw new Error(`${request.operation} must use the live client connection`);
     }
   }
@@ -4356,8 +4383,87 @@ export class WorkflowServer {
     } finally {
       this.reapRunnerDescendants(envelope.runnerEpoch);
       this.activeRuns.delete(runId);
+      if (active.control === "pause" && active.resumeAfterPause === true) {
+        this.resumeAfterPause(runId);
+      }
       this.views.noteWorkflowActivityChange();
       this.requestAutomaticStatePrune();
+    }
+  }
+
+  /**
+   * Hand an operator message to the run's live agent step (`step.message`). The runner gets it as
+   * a push frame; the step delivers it as the agent's next turn (see `OperatorInbox`).
+   */
+  private async sendStepMessage(request: ClientRequest): Promise<ClientResponse> {
+    const runId = requireRunId(request);
+    const { text, mode } = stepMessagePayload(request.payload);
+    if (this.queue.getWorkflowRun(runId) === undefined) {
+      return clientResponse(
+        request.requestId,
+        "notFound",
+        undefined,
+        `Workflow run not found: ${runId}`,
+      );
+    }
+    const active = this.activeRuns.get(runId);
+    if (active === undefined || active.exiting || active.control !== undefined) {
+      return clientResponse(
+        request.requestId,
+        "rejected",
+        undefined,
+        `Workflow run ${runId} has no active runner`,
+      );
+    }
+    const run = this.runStore.readRun(runId);
+    const nodeId = run?.state.currentNode;
+    const attemptId = run?.state.currentAttemptId;
+    const node = nodeId === undefined ? undefined : run?.snapshot.nodes[nodeId];
+    if (nodeId === undefined || node?.agent === undefined || attemptId === undefined) {
+      return clientResponse(
+        request.requestId,
+        "rejected",
+        undefined,
+        `Workflow run ${runId} has no live agent step to message`,
+      );
+    }
+    const messageId = randomUUID();
+    const delivered = await active.supervisor.push({
+      schema: WORKFLOW_RUNNER_PUSH_SCHEMA,
+      kind: "step.message",
+      messageId,
+      text,
+      mode,
+    });
+    if (!delivered) {
+      return clientResponse(
+        request.requestId,
+        "rejected",
+        undefined,
+        `Workflow run ${runId} runner stopped before it could take the message`,
+      );
+    }
+    return clientResponse(request.requestId, "accepted", {
+      runId,
+      delivered,
+      mode,
+      messageId,
+      nodeId,
+      attemptId,
+    });
+  }
+
+  /** Carry out a `run.resume` that arrived while the run's runner was stopping for a pause. */
+  private resumeAfterPause(runId: string): void {
+    try {
+      if (!this.queue.requestWorkflowRunResume({ runId })) {
+        this.log(`run ${runId} could not resume after its pause: the run is not resumable`);
+        return;
+      }
+      this.blockedRuns.delete(runId);
+      setImmediate(() => void this.claimOne());
+    } catch (error) {
+      this.log(`run ${runId} could not resume after its pause: ${errorMessage(error)}`);
     }
   }
 
@@ -5696,6 +5802,21 @@ function payloadLimit(payload: JsonValue): number {
 function requireRunId(request: ClientRequest): string {
   if (request.runId === undefined) throw new Error(`${request.operation} requires runId`);
   return request.runId;
+}
+
+function stepMessagePayload(payload: JsonValue): { text: string; mode: "interrupt" | "queue" } {
+  const record = requireRecord(payload, "step.message payload");
+  for (const key of Object.keys(record)) {
+    if (key !== "text" && key !== "mode") throw new Error(`Unknown step.message field: ${key}`);
+  }
+  if (typeof record.text !== "string" || record.text.trim().length === 0) {
+    throw new Error("step.message text must be nonempty text");
+  }
+  const mode = record.mode ?? "interrupt";
+  if (mode !== "interrupt" && mode !== "queue") {
+    throw new Error('step.message mode must be "interrupt" or "queue"');
+  }
+  return { text: record.text, mode };
 }
 
 function isObjectRecord(value: unknown): value is Record<string, unknown> {

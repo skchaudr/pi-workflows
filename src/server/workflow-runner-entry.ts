@@ -23,6 +23,7 @@ import type {
   WorkflowMountedSource,
   WorkflowSource,
 } from "../workflows/types.js";
+import type { AcpxRuntimeFactory } from "./acpx-executor.js";
 import {
   acpxExecutorFactory,
   acpxRunStateDir,
@@ -38,8 +39,10 @@ import {
   encodeRunnerLine,
   isRunnerContentChunk,
   isRunnerContentReference,
-  parseRunnerResponse,
+  isRunnerPush,
+  parseRunnerInbound,
   type WorkflowRunnerMessage,
+  type WorkflowRunnerPush,
   type WorkflowRunnerResponse,
   type WorkflowRunnerCommand,
 } from "./workflow-runner-protocol.js";
@@ -70,6 +73,8 @@ class StdioRunnerTransport implements WorkflowRunnerStoreTransport {
     { resolve: (response: WorkflowRunnerResponse) => void; reject: (error: Error) => void }
   >();
   private buffered = Buffer.alloc(0);
+  /** Told about each push frame the server sends (`step.message`). */
+  onPush: ((push: WorkflowRunnerPush) => void) | undefined;
 
   constructor(private readonly launch: WorkflowRunnerLaunchEnvelope) {
     process.stdin.on("data", (chunk: Buffer) => this.onData(chunk));
@@ -184,7 +189,11 @@ class StdioRunnerTransport implements WorkflowRunnerStoreTransport {
       this.buffered = this.buffered.subarray(newline + 1);
       if (frame.byteLength === 0) continue;
       try {
-        const response = parseRunnerResponse(frame);
+        const response = parseRunnerInbound(frame);
+        if (isRunnerPush(response)) {
+          this.deliverPush(response);
+          continue;
+        }
         const pending = this.pending.get(response.messageId);
         if (pending === undefined) throw new Error("Runner response has no pending request");
         this.pending.delete(response.messageId);
@@ -192,6 +201,15 @@ class StdioRunnerTransport implements WorkflowRunnerStoreTransport {
       } catch (error) {
         this.failAll(error instanceof Error ? error : new Error(String(error)));
       }
+    }
+  }
+
+  /** A push frame never fails the transport: one the runner cannot use is dropped. */
+  private deliverPush(push: WorkflowRunnerPush): void {
+    try {
+      this.onPush?.(push);
+    } catch (error) {
+      process.stderr.write(`Runner push ${push.messageId} failed: ${errorMessage(error)}\n`);
     }
   }
 
@@ -428,7 +446,10 @@ export async function executeRunnerRunCommand(
   }
 }
 
-export async function runWorkflowRunner(): Promise<number> {
+/** `runtimeFactory` replaces the real acpx runtime of agent steps; tests use it. */
+export async function runWorkflowRunner(
+  options: { runtimeFactory?: AcpxRuntimeFactory } = {},
+): Promise<number> {
   const launch = readLaunchEnvelope();
   const transport = new StdioRunnerTransport(launch);
   try {
@@ -486,8 +507,13 @@ export async function runWorkflowRunner(): Promise<number> {
         stateDir: acpxRunStateDir(bootstrap.stateDirectory, launch.runId),
         abortGraceMs: 1_000,
         registry,
+        ...(options.runtimeFactory === undefined ? {} : { runtimeFactory: options.runtimeFactory }),
       }),
     );
+    // An operator message for the running agent step (`step.message`) arrives as a push frame.
+    transport.onPush = (push) => {
+      routing.message({ text: push.text, mode: push.mode });
+    };
     const executor: AgentStepExecutor = new ActivityReportingExecutor(
       routing,
       stepActivitySender(transport),

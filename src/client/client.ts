@@ -162,6 +162,21 @@ export class WorkflowClient {
     }
   }
 
+  /**
+   * Send an operator message to the run's live agent step (`step.message`). `interrupt` (the
+   * default) stops the agent's current turn and delivers the message at once; `queue` delivers it
+   * after the current turn ends.
+   */
+  async sendStepMessage(
+    runId: string,
+    text: string,
+    mode: "interrupt" | "queue" = "interrupt",
+  ): Promise<ClientResponse> {
+    // Not durable: the server pushes the message to the live runner and records nothing, so a
+    // retry after a lost connection would deliver the message twice.
+    return await this.request({ operation: "step.message", runId, payload: { text, mode } });
+  }
+
   async getRun(runId: string): Promise<WorkflowRunView | null> {
     const response = await this.request({ operation: "view.run.get", runId });
     if (response.outcome === "notFound") return null;

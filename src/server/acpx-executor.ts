@@ -247,7 +247,11 @@ export class AcpxStepExecutor implements AgentStepExecutor {
 
   constructor(private readonly options: AcpxStepExecutorOptions) {}
 
-  async runAgentStep(request: AgentStepRequest, signal: AbortSignal): Promise<AgentStepSubmission> {
+  async runAgentStep(
+    request: AgentStepRequest,
+    signal: AbortSignal,
+    inbox?: OperatorInbox,
+  ): Promise<AgentStepSubmission> {
     throwIfAborted(signal);
     const { nodeId, allowedTools } = request.contract;
     const agent = this.options.agent;
@@ -313,6 +317,7 @@ export class AcpxStepExecutor implements AgentStepExecutor {
       // A Claude step's budget is enforced inside its own session, by the step-budget mod.
       // A shared session's steps pass theirs through the step file instead.
       modBudget: harness.decidesEachCall || session !== undefined ? undefined : maxToolCalls,
+      inbox: inbox ?? new OperatorInbox(),
     }).run();
   }
 }
@@ -582,6 +587,45 @@ export class AcpxSessionPool {
   }
 }
 
+export type OperatorMessageMode = "interrupt" | "queue";
+export type OperatorMessage = { text: string; mode: OperatorMessageMode };
+
+/**
+ * Messages an operator sends one running acpx step (`step.message`). ACP has no mid-turn steer
+ * (acpx queues a "steer" behind the active turn), so the step delivers each one as a turn of its
+ * own: an `interrupt` message cancels the turn in flight and runs next, on the same session; a
+ * `queue` message runs after the current turn ends. Both reach the agent at once between turns.
+ */
+export class OperatorInbox {
+  private readonly waiting: OperatorMessage[] = [];
+  private wake: (() => void) | undefined;
+
+  push(message: OperatorMessage): void {
+    this.waiting.push(message);
+    if (message.mode === "interrupt") this.wake?.();
+  }
+
+  /** Every waiting message, in the order sent; the inbox is empty afterwards. */
+  take(): OperatorMessage[] {
+    return this.waiting.splice(0);
+  }
+
+  /** Resolves once an `interrupt` message waits; `stop` drops the wait. */
+  interrupted(): { promise: Promise<"interrupted">; stop: () => void } {
+    let resolve: (value: "interrupted") => void = () => undefined;
+    const promise = new Promise<"interrupted">((done) => (resolve = done));
+    const wake = () => resolve("interrupted");
+    if (this.waiting.some((message) => message.mode === "interrupt")) wake();
+    else this.wake = wake;
+    return {
+      promise,
+      stop: () => {
+        if (this.wake === wake) this.wake = undefined;
+      },
+    };
+  }
+}
+
 /** acpx names sessions by key; a run's session name may hold anything, so keep the key plain. */
 function sharedSessionKey(runId: string, name: string): string {
   const plain = name.replaceAll(/[^A-Za-z0-9_-]/g, "_").slice(0, 32);
@@ -616,6 +660,7 @@ class AcpxStep {
       tools: string[];
       calls: AgyStepGate | undefined;
       modBudget: number | undefined;
+      inbox: OperatorInbox;
     },
   ) {
     this.graceMs = options.abortGraceMs ?? DEFAULT_ABORT_GRACE_MS;
@@ -733,7 +778,7 @@ class AcpxStep {
     let text = `${this.request.prompt}\n\n${TOOL_NOTE}`;
     for (let reminders = 0; ; reminders++) {
       this.assertOpen();
-      await this.runTurn(runtime, handle, text);
+      await this.runTurns(runtime, handle, text);
       const submitted = this.accepted;
       if (submitted !== undefined) {
         return {
@@ -758,7 +803,9 @@ class AcpxStep {
     let text = this.request.prompt;
     for (let extraTurns = 0; ; extraTurns++) {
       this.assertOpen();
-      const stopReason = await this.runTurn(runtime, handle, text);
+      const { stopReason, redirected } = await this.runTurns(runtime, handle, text);
+      // An operator message asks for a new answer: the reply is the one written after it.
+      if (redirected) reply = "";
       reply += this.reply;
       const cutOff = stopReason === "max_tokens";
       if (!cutOff && reply.trim() !== "") break;
@@ -779,12 +826,51 @@ class AcpxStep {
     return reply;
   }
 
-  /** Run one turn to its end, or until a submission is accepted; resolves with its stop reason. */
+  /**
+   * Run one turn of the step, then each operator message as a turn of its own on the same session.
+   * A turn an `interrupt` message cut short is cancelled, not failed, and is no reminder. Resolves
+   * with the last turn's stop reason, and whether an operator message ran.
+   */
+  private async runTurns(
+    runtime: AcpxStepRuntime,
+    handle: AcpRuntimeHandle,
+    text: string,
+  ): Promise<{ stopReason: string | undefined; redirected: boolean }> {
+    const early = this.harness.inbox.take();
+    let next = early.length === 0 ? text : `${text}\n\n${this.deliver(early)}`;
+    let redirected = early.length > 0;
+    for (;;) {
+      this.assertOpen();
+      const turn = await this.runTurn(runtime, handle, next);
+      if (this.accepted !== undefined) return { stopReason: turn.stopReason, redirected };
+      const messages = this.harness.inbox.take();
+      if (messages.length === 0) return { stopReason: turn.stopReason, redirected };
+      next = this.deliver(messages);
+      redirected = true;
+    }
+  }
+
+  /** Show the operator's messages in the step's activity and word them as the agent's next turn. */
+  private deliver(messages: OperatorMessage[]): string {
+    for (const message of messages) {
+      try {
+        this.request.onActivity?.({ kind: "operator_message", text: message.text });
+      } catch {
+        // Activity is best-effort reporting.
+      }
+    }
+    return operatorPrompt(messages, this.request.contract.completion === "assistant");
+  }
+
+  /**
+   * Run one turn to its end, until a submission is accepted, or until an `interrupt` operator
+   * message cancels it; resolves with its stop reason.
+   */
   private async runTurn(
     runtime: AcpxStepRuntime,
     handle: AcpRuntimeHandle,
     text: string,
-  ): Promise<string | undefined> {
+  ): Promise<{ stopReason?: string; interrupted: boolean }> {
     this.reply = "";
     const turn = runtime.startTurn({
       handle,
@@ -796,25 +882,54 @@ class AcpxStep {
     this.turn = turn;
     this.turnFinished = false;
     const replies = this.request.contract.completion === "assistant";
+    // The rejected tool calls of a turn cancelled for an operator message are teardown, not news.
+    let interrupted = false;
     const finished = finishTurn(
       turn,
       this.request.onActivity,
-      () => this.reportingLive(),
+      () => !interrupted && this.reportingLive(),
       replies ? (event) => this.collectReply(event) : undefined,
     );
     finished.then(
       () => (this.turnFinished = true),
       () => (this.turnFinished = true),
     );
-    const outcome = await Promise.race([finished, this.settled]);
+    const interrupt = this.harness.inbox.interrupted();
+    let outcome: AcpRuntimeTurnResult | "interrupted" | void;
+    try {
+      outcome = await Promise.race([finished, this.settled, interrupt.promise]);
+    } finally {
+      interrupt.stop();
+    }
     if (this.failure !== undefined) throw this.failure;
     if (this.accepted !== undefined) {
       await this.cancelTurn("workflow step accepted");
-      return undefined;
+      return { interrupted: false };
+    }
+    if (outcome === "interrupted") {
+      interrupted = true;
+      return await this.interruptTurn();
     }
     const result = outcome as AcpRuntimeTurnResult;
     this.throwIfTurnBroke(result);
-    return result.status === "completed" ? result.stopReason : undefined;
+    return {
+      interrupted: false,
+      ...(result.status === "completed" ? { stopReason: result.stopReason } : {}),
+    };
+  }
+
+  /** Cancel the turn in flight for an operator message; the session handle stays open. */
+  private async interruptTurn(): Promise<{ interrupted: boolean }> {
+    const stopped = await this.cancelTurn("operator message");
+    if (this.failure !== undefined) throw this.failure;
+    // The agent may have submitted while its turn was stopping: the step is done.
+    if (this.accepted !== undefined) return { interrupted: false };
+    if (!stopped) {
+      throw new Error(
+        `The acpx turn for step ${JSON.stringify(this.request.contract.nodeId)} did not stop for an operator message`,
+      );
+    }
+    return { interrupted: true };
   }
 
   /** Keep the text after the last tool call: what comes before it is narration, not the answer. */
@@ -1029,6 +1144,19 @@ const CONTINUE_REPLY =
   "Your reply was cut off at the output limit. Continue from the exact character where it stopped. Do not repeat anything, and add no introduction.";
 const MISSING_REPLY =
   "The workflow step has no visible reply from you yet. Write the complete answer now as your normal reply.";
+
+function operatorPrompt(messages: OperatorMessage[], replies: boolean): string {
+  return [
+    `The workflow operator sent you ${messages.length === 1 ? "a message" : "messages"} while you work on this step:`,
+    "",
+    ...messages.map((message) => message.text),
+    "",
+    "Take the operator's message into account and continue until the step is complete.",
+    replies
+      ? "Your answer to the step is your normal visible reply."
+      : `When you are done, submit the step's result with the \`workflow\` tool as before. ${TOOL_NOTE}`,
+  ].join("\n");
+}
 
 function reminderPrompt(request: AgentStepRequest): string {
   const { requestId, nodeId, expectedOutput } = request.contract;

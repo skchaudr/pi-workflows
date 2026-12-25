@@ -152,7 +152,43 @@ export function runnerKindForOperation(
   return "runner.progress";
 }
 
-export function encodeRunnerLine(message: WorkflowRunnerMessage | WorkflowRunnerResponse): Buffer {
+export const WORKFLOW_RUNNER_PUSH_SCHEMA = "pi-workflows.runner-push.v1" as const;
+
+/** A frame the server sends a runner unasked: an operator message for its running agent step. */
+export type WorkflowRunnerPush = {
+  schema: typeof WORKFLOW_RUNNER_PUSH_SCHEMA;
+  kind: "step.message";
+  messageId: string;
+  text: string;
+  mode: "interrupt" | "queue";
+};
+
+export function isRunnerPush(value: unknown): value is WorkflowRunnerPush {
+  return (
+    isRecord(value) &&
+    value.schema === WORKFLOW_RUNNER_PUSH_SCHEMA &&
+    value.kind === "step.message" &&
+    typeof value.messageId === "string" &&
+    value.messageId.length > 0 &&
+    typeof value.text === "string" &&
+    value.text.length > 0 &&
+    (value.mode === "interrupt" || value.mode === "queue")
+  );
+}
+
+/** Parse a server-to-runner line that is either a response or a push frame. */
+export function parseRunnerInbound(
+  line: Buffer | string,
+): WorkflowRunnerResponse | WorkflowRunnerPush {
+  const value = parseRunnerValue(line);
+  if (value.schema !== WORKFLOW_RUNNER_PUSH_SCHEMA) return parseRunnerResponse(line);
+  if (!isRunnerPush(value)) throw new Error("Invalid workflow runner push frame");
+  return value;
+}
+
+export function encodeRunnerLine(
+  message: WorkflowRunnerMessage | WorkflowRunnerResponse | WorkflowRunnerPush,
+): Buffer {
   const encoded = Buffer.from(`${canonicalJson(message)}\n`, "utf8");
   if (encoded.byteLength > MAX_WORKFLOW_RUNNER_PROTOCOL_MESSAGE_BYTES) {
     throw new Error("Runner protocol message exceeds 1 MiB");

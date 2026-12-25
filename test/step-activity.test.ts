@@ -57,6 +57,7 @@ describe("parseStepActivity", () => {
       makeActivity({ kind: "text", text: "" }),
       makeActivity({ kind: "thought", text: "reasoning", seq: 2 }),
       makeActivity({ kind: "status", text: "running checks", seq: 3 }),
+      makeActivity({ kind: "operator_message", text: "Use base 8.", seq: 6 }),
       makeActivity({
         kind: "tool",
         text: "Read README.md",
@@ -83,7 +84,13 @@ describe("parseStepActivity", () => {
       expect(parsed).toEqual(sample);
       expect(canonicalJson(parsed)).toBe(canonicalJson(sample));
     }
-    expect(STEP_ACTIVITY_KINDS).toEqual(["text", "thought", "tool", "status"]);
+    expect(STEP_ACTIVITY_KINDS).toEqual([
+      "text",
+      "thought",
+      "tool",
+      "status",
+      "operator_message",
+    ]);
   });
 
   it("rejects extra keys, missing keys, bad schema, bad kind, mismatched tool, and invalid seq", () => {

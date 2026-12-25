@@ -1,7 +1,13 @@
 import { canonicalJson, parseJson, type JsonValue } from "./json.js";
 
 export const STEP_ACTIVITY_SCHEMA = "pi-workflows.step-activity.v1" as const;
-export const STEP_ACTIVITY_KINDS = ["text", "thought", "tool", "status"] as const;
+export const STEP_ACTIVITY_KINDS = [
+  "text",
+  "thought",
+  "tool",
+  "status",
+  "operator_message",
+] as const;
 export type StepActivityKind = (typeof STEP_ACTIVITY_KINDS)[number];
 
 export const STEP_ACTIVITY_TOOL_STATUSES = [
@@ -35,6 +41,7 @@ export interface StepActivityBody {
    * kind "thought": a chunk of the agent's thinking, appended the same way.
    * kind "status":  one complete status line; replaces the previous status line of the attempt.
    * kind "tool":    a one-line human description of the call (may be ""), with `tool` set.
+   * kind "operator_message": one complete message an operator sent the running step (`step.message`).
    */
   text: string;
   /** Present exactly when kind is "tool". */
@@ -200,7 +207,7 @@ function requirePositiveInteger(value: unknown, field: string): number {
 
 function requireKind(value: unknown): StepActivityKind {
   if (typeof value !== "string" || !STEP_ACTIVITY_KINDS.includes(value as StepActivityKind)) {
-    throw new Error("kind must be one of text, thought, tool, status");
+    throw new Error("kind must be one of text, thought, tool, status, operator_message");
   }
   return value as StepActivityKind;
 }

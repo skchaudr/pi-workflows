@@ -132,6 +132,11 @@ export class StepActivityBatcher {
       this.pushStatus(body.text);
       return;
     }
+    if (body.kind === "operator_message") {
+      // Each operator message is its own line: never merged or replaced.
+      this.appendOrFlush(fitStatusBody(body.text, this.maxBatchBytes, "operator_message"));
+      return;
+    }
     this.pushTool(body);
   }
 
@@ -562,8 +567,12 @@ function defaultClearTimer(handle: unknown): void {
   clearTimeout(handle as ReturnType<typeof setTimeout>);
 }
 
-function fitStatusBody(text: string, maxBatchBytes: number): StepActivityBody {
-  const body: StepActivityBody = { kind: "status", text };
+function fitStatusBody(
+  text: string,
+  maxBatchBytes: number,
+  kind: "status" | "operator_message" = "status",
+): StepActivityBody {
+  const body: StepActivityBody = { kind, text };
   if (canonicalBytes([body]) <= maxBatchBytes) return body;
   halveToFit(
     text,

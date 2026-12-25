@@ -101,6 +101,57 @@ async function control(
   return ok ? 0 : 1;
 }
 
+/**
+ * `message <runId> <text> [--queue] [--json]`: send an operator message to the run's live agent
+ * step (`step.message`). Returns the process exit code.
+ */
+export async function runMessageCommand(
+  runId: string,
+  text: string,
+  mode: "interrupt" | "queue",
+  json: boolean,
+  io: RunCommandIo,
+  deps: RunCommandDeps,
+): Promise<number> {
+  try {
+    const client = await deps.connect();
+    try {
+      // Not durable, as `WorkflowClient.sendStepMessage`: a retry would deliver the message twice.
+      const response = await client.request({
+        operation: "step.message",
+        runId,
+        payload: { text, mode },
+      });
+      const ok = response.outcome === "accepted";
+      if (json) {
+        io.stdout(
+          `${JSON.stringify({
+            ok,
+            action: "message",
+            runId,
+            mode,
+            outcome: response.outcome,
+            receipt: response.receipt ?? null,
+            ...(response.error === undefined ? {} : { error: response.error }),
+          })}\n`,
+        );
+      } else if (ok) {
+        const node = str(rec(response.receipt).nodeId);
+        io.stdout(`Run ${runId}: message sent (${mode})${node === null ? "" : ` to ${node}`}.\n`);
+      } else {
+        io.stderr(`${response.error ?? `Workflow server returned ${response.outcome}`}\n`);
+      }
+      return ok ? 0 : 1;
+    } finally {
+      await client.close();
+    }
+  } catch (error) {
+    if (json) io.stdout(`${JSON.stringify({ ok: false, error: errorMessage(error) })}\n`);
+    else io.stderr(`${errorMessage(error)}\n`);
+    return 1;
+  }
+}
+
 /** The first snapshot the server sends for the run list: an array of run summaries. */
 export async function firstSubscriptionEvent(
   subscribe: (listener: (event: { payload: JsonValue }) => void) => Promise<() => Promise<void>>,

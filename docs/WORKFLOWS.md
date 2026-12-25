@@ -26,6 +26,46 @@ File and built-in source identities verify code; callers of the direct engine
 API must supply source identity to detect callback-body changes that leave the
 structural graph unchanged.
 
+A `run.resume` that arrives while a paused run's runner is still stopping is
+accepted with `resumeAfterPause: true`. The server clears the pause and queues
+the run as soon as that runner exits. A later `run.pause` cancels it.
+
+## Messaging a running agent step
+
+An operator can send a message to the live agent step of a running run:
+
+```bash
+pi-workflows message <runId> "Use the v2 endpoint instead." [--queue] [--json]
+```
+
+The CLI sends the `step.message` operation (`WorkflowClient.sendStepMessage`)
+with the payload `{ text, mode }`. The default `mode` is `"interrupt"`. The
+server rejects the message if the run does not exist, has no active runner, or
+its current node is not an agent step that names an `agent`. Otherwise it sends
+the runner a `pi-workflows.runner-push.v1` frame and answers
+`{ outcome: "accepted", receipt: { runId, delivered: true, mode, messageId, nodeId, attemptId } }`.
+`delivered` means the message was written to the runner. The receipt does not
+show that the agent has read it. `step.message` is not a durable command: the
+server records nothing, and a client never retries it, because a retry would
+deliver the message twice.
+
+ACP has no way to steer an agent during a turn. acpx queues a `"steer"` behind
+the active turn. So the acpx step gives each message to the agent as a turn of
+its own, in the same session:
+
+- `interrupt` cancels the turn in flight but keeps the session open. It then
+  starts the next turn at once with the message. That turn tells the agent to
+  take the message into account and finish the step.
+- `queue` delivers the message as the next turn, after the current turn ends.
+- A message that arrives between turns reaches the agent with the next turn.
+
+A turn cancelled for an operator message does not fail the step. It is not
+counted against the missing-submission reminders. This works for steps that
+submit a structured result and for `assistantMessage()` steps. A reply step's
+answer is the reply written after the last operator message. Each message
+appears in the step's live activity as `{ kind: "operator_message", text }`.
+Steps that run on the run's own Pi executor do not take messages.
+
 ## Workflow files
 
 A workflow is a TypeScript module whose default export is `defineWorkflow(...)`.

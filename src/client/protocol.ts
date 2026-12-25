@@ -15,6 +15,7 @@ export const CLIENT_OPERATIONS = [
   "run.changeSettings",
   "run.status",
   "run.list",
+  "step.message",
   "checkpoint.answer",
   "decision.answer",
   "interaction.submit",
