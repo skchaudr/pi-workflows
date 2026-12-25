@@ -36,6 +36,19 @@ Read these before you design, change or launch a workflow. Each one cost a real 
 
 Add a dated entry here for each event like this, and cite its record.
 
+## Project memory
+
+Before acting on plan state, ownership, rules or what's next, search the project's objects: every commit and every tracked file at HEAD, one JSON object per line, rebuilt by a git hook after each commit.
+
+```bash
+q='human gate'   # any word or phrase
+rg -iF "$q" .mygraph/objects.jsonl | jq -r --arg q "$q" '($q|ascii_downcase) as $q | .meta.layer as $l | .status as $s | .evidence[0].ref as $r | first(.summary|split("\n")[]|select(ascii_downcase|contains($q))) | "\($l) \($s) \($r[:80]): \(.[:200])"' | sort
+```
+
+- The first column is the kind of source: `L0` root rules, `L2` room state, `L3` other files, `L4` history and commits.
+- `current` on an `L3` line only means the file is still at HEAD, not that it is still true. Open the cited file before acting on it.
+- No `.mygraph/` folder on this machine, or the search finds nothing useful: ask in plain words with the `mygraph_ask` MCP tool (project `pi-workflows`) or `python3 ~/repos/MyGraph/tools/mygraph.py ask pi-workflows "<question>"`. It cites its sources and says `absent` or `conflicted` instead of guessing.
+
 ## Checks
 
 Match the check to the files you changed.
