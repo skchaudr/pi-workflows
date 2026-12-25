@@ -38,16 +38,29 @@ Add a dated entry here for each event like this, and cite its record.
 
 ## Project memory
 
-Before acting on plan state, ownership, rules or what's next, search the project's objects: every commit and every tracked file at HEAD, one JSON object per line, rebuilt by a git hook after each commit.
+Before acting on plan state, ownership, rules or what's next, query the project's objects in `.mygraph/objects.jsonl`: one JSON object per line, rebuilt by a git hook after each commit. Filter by field first; search for words only to narrow the result.
+
+| Field | What it holds |
+|---|---|
+| `meta.kind` | `commit`, `file`, `file-section` |
+| `status` | `current` (at HEAD) or `historical` (commits) |
+| `meta.path`, `meta.heading` | the file, and the heading of the section |
+| `affects.files[].path` | files a commit touched |
+| `evidence[0].ref` | where it is written: `path:line` or a commit sha |
+| `summary` | the original text, unchanged |
+
+This repo has no rooms yet, so every object has `type` `observation` and room `root`; do not filter on those.
 
 ```bash
-q='human gate'   # any word or phrase
-rg -iF "$q" .mygraph/objects.jsonl | jq -r --arg q "$q" '($q|ascii_downcase) as $q | .meta.layer as $l | .status as $s | .evidence[0].ref as $r | first(.summary|split("\n")[]|select(ascii_downcase|contains($q))) | "\($l) \($s) \($r[:80]): \(.[:200])"' | sort
+f() { jq -r "select($1) | \"\(.evidence[0].ref): \(.summary[:200])\"" .mygraph/objects.jsonl; }
+f '.meta.path=="docs/DESIGN_PHILOSOPHY.md"'                                         # the sections of a file
+f '(.meta.heading//"")|test("recovery";"i")'                                        # sections by heading
+f '.meta.kind=="commit" and any(.affects.files[]; .path=="docs/WORKFLOWS.md")'      # a file's history
+f '.meta.kind=="file-section" and (.summary|ascii_downcase|contains("human gate"))' # a word, in document sections
 ```
 
-- The first column is the kind of source: `L0` root rules, `L2` room state, `L3` other files, `L4` history and commits.
-- `current` on an `L3` line only means the file is still at HEAD, not that it is still true. Open the cited file before acting on it.
-- No `.mygraph/` folder on this machine, or the search finds nothing useful: ask in plain words with the `mygraph_ask` MCP tool (project `pi-workflows`) or `python3 ~/repos/MyGraph/tools/mygraph.py ask pi-workflows "<question>"`. It cites its sources and says `absent` or `conflicted` instead of guessing.
+- `current` on a file only means it is still at HEAD, not that it is still true. Open `evidence[0].ref` before acting on it.
+- No `.mygraph/` folder on this machine, or no field fits the question: `python3 ~/repos/MyGraph/tools/mygraph.py ask pi-workflows "<question>"`.
 
 ## Checks
 
