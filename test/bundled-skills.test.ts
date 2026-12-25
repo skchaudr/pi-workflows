@@ -22,10 +22,8 @@ describe("bundled skills", () => {
       "autoplan",
       "monitor",
       "parallel-slices",
-      "piw-author",
-      "piw-design",
+      "piw-build",
       "piw-run",
-      "piw-stages",
       "sanity-check",
     ]);
     for (const name of names) {

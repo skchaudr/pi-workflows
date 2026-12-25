@@ -18,6 +18,7 @@ The `workflow` tool schema is the authority for call shapes. The current step me
 ## Monitor and intervene
 
 - Watch agent commands, results and resource use on the host doing the work. Match restrictions to specific risks.
+- Do not let a run grind on for hours. Compare elapsed time and step cadence against the task and earlier attempts; when a step stalls, gets parked (`run.queue_parked`), loops without converging, or stretches far past what the work warrants, inspect why immediately (`status`, step output, host processes) and intervene—unwedge or fix the cause, narrow the remaining scope, or pause/cancel and bring options to the user rather than waiting passively.
 - Report high load, memory pressure, heat warnings, a pinned core or a runaway process first. Diagnose it immediately, even if the load drops. [Identify the process and verify the intervention](../../docs/WORKFLOW_OPERATIONS.md#supervise-agents-and-their-processes).
 - `status` reads the active run, or the run named by `runId`.
 - When the user says continue or resume, call `resume` at once. Do not call `status` first.

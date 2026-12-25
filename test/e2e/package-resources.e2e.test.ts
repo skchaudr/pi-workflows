@@ -163,6 +163,9 @@ describe.sequential("Pi package resource discovery", () => {
     expect(command(commands, "skill:monitor")?.sourceInfo?.path).toBe(
       path.join(repoRoot, "skills", "monitor", "SKILL.md"),
     );
+    expect(command(commands, "skill:piw-build")?.sourceInfo?.path).toBe(
+      path.join(repoRoot, "skills", "piw-build", "SKILL.md"),
+    );
     expect(command(commands, "skill:piw-run")?.sourceInfo?.path).toBe(
       path.join(repoRoot, "skills", "piw-run", "SKILL.md"),
     );

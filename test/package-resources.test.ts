@@ -113,10 +113,8 @@ describe("Pi package resources", () => {
       "autoplan/SKILL.md",
       "monitor/SKILL.md",
       "parallel-slices/SKILL.md",
-      "piw-author/SKILL.md",
-      "piw-design/SKILL.md",
+      "piw-build/SKILL.md",
       "piw-run/SKILL.md",
-      "piw-stages/SKILL.md",
       "sanity-check/SKILL.md",
     ]);
 
@@ -220,18 +218,20 @@ describe("Pi package resources", () => {
     }
   });
 
-  it("keeps local references in the workflow skill inside the package", async () => {
-    const skillPath = path.join(skillsRoot, "piw-run", "SKILL.md");
-    const markdown = await fs.readFile(skillPath, "utf8");
-    const links = [...markdown.matchAll(/\[[^\]]+\]\((\.\.\/\.\.\/[^)]+)\)/gu)]
-      .map((match) => match[1])
-      .filter((link): link is string => link !== undefined);
+  it("keeps local references in the workflow skills inside the package", async () => {
+    for (const skillName of ["piw-build", "piw-run"]) {
+      const skillPath = path.join(skillsRoot, skillName, "SKILL.md");
+      const markdown = await fs.readFile(skillPath, "utf8");
+      const links = [...markdown.matchAll(/\[[^\]]+\]\((\.\.\/\.\.\/[^)]+)\)/gu)]
+        .map((match) => match[1])
+        .filter((link): link is string => link !== undefined);
 
-    expect(links.length).toBeGreaterThan(0);
-    for (const link of links) {
-      await expect(
-        fs.stat(path.resolve(path.dirname(skillPath), link.split("#")[0]!)),
-      ).resolves.toBeDefined();
+      expect(links.length).toBeGreaterThan(0);
+      for (const link of links) {
+        await expect(
+          fs.stat(path.resolve(path.dirname(skillPath), link.split("#")[0]!)),
+        ).resolves.toBeDefined();
+      }
     }
   });
 });

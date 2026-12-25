@@ -91,7 +91,7 @@ Astra's own assessment of the scout gaps, verbatim:
 >
 > The biggest mistake was restricting what scouts could submit after they had already successfully discovered it.
 
-**Let a scout submit what it can read. Treat its gaps as findings to route, not failures.** The stage guidance lives in the `piw-stages` skill.
+**Let a scout submit what it can read. Treat its gaps as findings to route, not failures.** The stage guidance lives in the `piw-build` skill.
 
 For an audit, use the relevant machine's `~/.pi/agent/workflows/state.sqlite` read-only. Join `runs` to `node_attempts` by `run_id`, inspect outputs via `output_hash = blobs.blob_hash`, and join `human_decisions` to `human_decision_resolutions` by `decision_id`. Native ACPX flow manifests live separately under `~/.acpx/flows/runs/`. Use the PIW server for live controls.
 

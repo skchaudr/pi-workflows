@@ -34,12 +34,10 @@ Or try the npm package without installing it:
 pi -e npm:@osolmaz/pi-workflows
 ```
 
-The Pi package includes the extension and ten optional skills:
+The Pi package includes the extension and eight optional skills:
 
-- `piw-design` chooses a workflow's shape: stages, agents, permissions, concurrency and gates.
-- `piw-author` writes definitions: contracts, validation, retries, timeouts and tests.
+- `piw-build` designs and authors workflows: graph shape, stages and handoffs, agents, permissions, gates, contracts, validation, retries, timeouts and tests.
 - `piw-run` launches, monitors and recovers runs, and completes workflow steps.
-- `piw-stages` designs effective scout, builder, integrator, verifier and reviewer stages and their handoffs.
 - `monitor` starts and operates the built-in monitor workflow.
 - `autoplan` selects the best practical solution and writes an implementation plan.
 - `autodoc` records an existing plan in canonical documentation.
