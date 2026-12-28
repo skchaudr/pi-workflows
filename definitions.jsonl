@@ -1,26 +1,26 @@
-{"term":"piw","scope":"/","means":"The Rust terminal viewer in tui/ for watching and controlling runs. Other repos write PIW to mean Pi Workflows itself.","status":"draft","source":"docs/TUI_VIEWER.md"}
-{"term":"slice","scope":"/","means":"One bounded piece of code generation, sent to a model with no tools. It returns text: a whole new file or a list of edits.","status":"draft","source":"skills/parallel-slices/SKILL.md"}
-{"term":"packet","scope":"/","means":"What one builder receives: its prompt plus the source excerpts it may see.","status":"draft","source":"skills/piw-stages/SKILL.md"}
-{"term":"packet","scope":"skills/parallel-slices/loop/","means":"The writer's bundle of 1 to 4 slices (`type Packet`).","status":"draft","source":"docs/ONTOLOGY.md"}
-{"term":"scout","scope":"/","means":"A read-only stage that finds the files and lines a later stage needs. It hands over excerpts, not its reasoning.","status":"draft","source":"skills/piw-stages/SKILL.md"}
-{"term":"builder","scope":"/","means":"A stage that writes code from a brief and excerpts, with no tools for the project.","status":"draft","source":"skills/piw-stages/SKILL.md"}
-{"term":"gate","scope":"/","means":"A point a run cannot pass until a person answers or a check succeeds.","status":"draft","source":"AGENTS.md"}
-{"term":"checkpoint","scope":"/","means":"A node that asks for input and parks the run until it is answered. Not a save point.","status":"draft","source":"docs/WORKFLOWS.md"}
-{"term":"human decision","scope":"/","means":"A checkpoint that only a verified person can answer, or its timeout answer if one is set. The model's `workflow` tool cannot.","status":"draft","source":"docs/HUMAN_DECISIONS.md"}
-{"term":"parked","scope":"/","means":"Execution has stopped at a safe point and can resume. The run has not failed or finished.","status":"draft","source":"docs/WORKFLOW_SERVER.md"}
-{"term":"exit","scope":"/","means":"A named successful end of a workflow that a parent workflow can route on. Not a process exit.","status":"draft","source":"docs/WORKFLOWS.md"}
-{"term":"managed effect","scope":"/","means":"A side effect, such as a push, that is recorded before and after it happens so a restart does not blindly repeat it.","status":"draft","source":"docs/WORKFLOW_SERVER.md"}
-{"term":"origin session","scope":"/","means":"The Pi session that started an interactive run.","status":"draft","source":"docs/WORKFLOW_SERVER.md"}
-{"term":"resource manager","scope":"/","means":"Automation with no end: it keeps comparing a requested state with the real one and starts workflows to close the gap.","status":"draft","source":"docs/RESOURCE_MANAGERS.md"}
-{"term":"controller","scope":"/","means":"The part of a control loop that decides the next action. It never does the work itself.","status":"draft","source":"docs/CONTROL_LOOPS.md"}
-{"term":"precedent","scope":"/","means":"A past run written up with what worked and what to change. Read the closest one before designing a workflow.","status":"draft","source":"docs/WORKFLOW_PRECEDENTS.md"}
-{"term":"claim","scope":"src/server/","means":"A time-limited right to change one run.","status":"draft","source":"docs/WORKFLOW_SERVER.md"}
-{"term":"claim","scope":"skills/parallel-slices/","means":"What an agent says about its own work. It is never evidence, and nothing routes on it.","status":"draft","source":"docs/ONTOLOGY.md"}
-{"term":"generation","scope":"src/server/","means":"A number that goes up each time a new owner claims a run, which locks out older owners. Not model output.","status":"draft","source":"docs/WORKFLOW_SERVER.md"}
-{"term":"return","scope":"skills/parallel-slices/","means":"The text a slice sends back. It is a draft until the integrator applies it.","status":"draft","source":"docs/ONTOLOGY.md"}
-{"term":"baseline","scope":"skills/parallel-slices/","means":"The comparable earlier run whose cost a new batch is measured against.","status":"draft","source":"skills/parallel-slices/SKILL.md"}
-{"term":"baseline","scope":"skills/parallel-slices/loop/","means":"The clean commit a run starts from. Everything uncommitted at the end is the run's change.","status":"draft","source":"docs/ONTOLOGY.md"}
-{"term":"acceptance point","scope":"skills/parallel-slices/loop/","means":"A condition the operator approves with the plan. Each one says who decides it: a command, Jev, or the operator on screen.","status":"draft","source":"docs/ONTOLOGY.md"}
-{"term":"evidence","scope":"skills/parallel-slices/loop/","means":"What the workflow collected itself: exit codes and the diff. Never an agent's own report.","status":"draft","source":"docs/ONTOLOGY.md"}
-{"term":"judgment","scope":"skills/parallel-slices/loop/","means":"Jev's answer to one narrow question, with probabilities. It is one input to the verdict.","status":"draft","source":"docs/ONTOLOGY.md"}
-{"term":"verdict","scope":"skills/parallel-slices/loop/","means":"The workflow's own rule, `decide()`: send the change to human review, or block it. It never accepts the work.","status":"draft","source":"docs/ONTOLOGY.md"}
+{"term":"workflow","scope":"/","means":"A graph of nodes, written in TypeScript, that the server runs","status":"draft","source":"docs/WORKFLOWS.md","relations":[["is made of","node"],["ends at","exit"]]}
+{"term":"run","scope":"/","means":"One execution of a workflow","status":"draft","source":"docs/WORKFLOW_SERVER.md","relations":[["can be","parked"],["is shown by","piw"]]}
+{"term":"server","scope":"/","means":"The single process that owns workflow state","status":"draft","source":"docs/WORKFLOW_SERVER.md","relations":[["starts","runner"],["owns","run"]]}
+{"term":"runner","scope":"/","means":"A child process that executes one run","status":"draft","source":"docs/WORKFLOW_SERVER.md","relations":[["proposes changes to","server"],["never writes","run","directly"]]}
+{"term":"checkpoint","scope":"/","means":"A node that waits for an answer","status":"draft","source":"docs/WORKFLOWS.md","relations":[["parks","run","until it is answered"]]}
+{"term":"human decision","scope":"/","means":"A checkpoint that belongs to a person","status":"draft","source":"docs/HUMAN_DECISIONS.md","relations":[["is answered only by","a verified person","or its preset timeout"],["cannot be answered by","a model"]]}
+{"term":"parked","scope":"/","means":"The state of a run that stopped safely and can resume","status":"draft","source":"docs/WORKFLOW_SERVER.md"}
+{"term":"exit","scope":"/","means":"A named end of a workflow that its parent can route on","status":"draft","source":"docs/WORKFLOWS.md"}
+{"term":"managed effect","scope":"/","means":"A side effect recorded before and after it happens","status":"draft","source":"docs/WORKFLOW_SERVER.md","relations":[["is not blindly repeated by","run","after a restart"]]}
+{"term":"origin session","scope":"/","means":"The Pi session that started an interactive run","status":"draft","source":"docs/WORKFLOW_SERVER.md"}
+{"term":"resource manager","scope":"/","means":"An endless automation that keeps reality matching a requested state","status":"draft","source":"README.md","relations":[["starts","workflow"]]}
+{"term":"controller","scope":"/","means":"The part of a control loop that picks the next action","status":"draft","source":"docs/CONTROL_LOOPS.md","relations":[["never performs","the action it picks"]]}
+{"term":"piw","scope":"/","means":"The terminal viewer for runs","status":"draft","source":"docs/WORKFLOW_SERVER.md","relations":[["never derives","workflow state"]]}
+{"term":"slice","scope":"/","means":"A bounded code-generation task for a model with no tools","status":"draft","source":"skills/parallel-slices/SKILL.md","relations":[["is sent as","packet"],["sends back","return"]]}
+{"term":"packet","scope":"/","means":"The prompt and source excerpts one builder receives","status":"draft","source":"docs/ONTOLOGY.md"}
+{"term":"claim","scope":"src/server/","means":"A time-limited right to change one run","status":"draft","source":"docs/WORKFLOW_SERVER.md","relations":[["has","generation"]]}
+{"term":"generation","scope":"src/server/","means":"A number that rises each time a run gets a new owner","status":"draft","source":"docs/WORKFLOW_SERVER.md","relations":[["locks out","older owners of the run"]]}
+{"term":"claim","scope":"skills/parallel-slices/","means":"An agent's unproven statement about its own work","status":"draft","source":"docs/ONTOLOGY.md","relations":[["is not","evidence"],["never routes","run"]]}
+{"term":"return","scope":"skills/parallel-slices/","means":"The text a slice sends back","status":"draft","source":"docs/ONTOLOGY.md","relations":[["is","claim"],["changes the repository only through","the integrator"]]}
+{"term":"baseline","scope":"skills/parallel-slices/","means":"The earlier run a batch's cost is compared with","status":"draft","source":"skills/parallel-slices/SKILL.md"}
+{"term":"baseline","scope":"skills/parallel-slices/loop/","means":"The clean commit a run starts from","status":"draft","source":"docs/ONTOLOGY.md"}
+{"term":"packet","scope":"skills/parallel-slices/loop/","means":"A bundle of 1 to 4 slices","status":"draft","source":"docs/ONTOLOGY.md","relations":[["is made of","slice"]]}
+{"term":"acceptance point","scope":"skills/parallel-slices/loop/","means":"A condition approved with the plan","status":"draft","source":"docs/ONTOLOGY.md","relations":[["is decided by","a command, Jev or the operator","whichever the plan names"]]}
+{"term":"evidence","scope":"skills/parallel-slices/loop/","means":"Facts the workflow collected itself","status":"draft","source":"docs/ONTOLOGY.md","relations":[["informs","verdict"],["is not","verdict"]]}
+{"term":"judgment","scope":"skills/parallel-slices/loop/","means":"Jev's answer to one narrow question","status":"draft","source":"docs/ONTOLOGY.md","relations":[["informs","verdict"],["is not","verdict"]]}
+{"term":"verdict","scope":"skills/parallel-slices/loop/","means":"The result of the workflow's own rule: human review, or blocked","status":"draft","source":"docs/ONTOLOGY.md","relations":[["sends to human review","run","only when every check, point and file passes"],["does not decide","whether the work is committed"]]}
