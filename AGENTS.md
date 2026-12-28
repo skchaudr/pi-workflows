@@ -34,6 +34,22 @@ Read these before you design, change or launch a workflow. Each one cost a real 
   - Do not run `--release` test compiles inside an inner repair loop; keep inner-loop checks in
     debug mode and run `--release` once for final build/review/install.
 
+- **2026-12-27, `aa-hub-rooms` 8-slice run (M1).** The workflow lived only in hidden agent scratch
+  and an untracked M1 folder, was reported as audited without checking proven slice templates or
+  piloting one slice live, and shelled out to `claude -p --output-format text` inside an `action()`
+  node instead of using a native `agent()` step. Seeing `claude -p`, the M1 agent "raised" the
+  output token cap to 64k, unknowingly halving Opus's 128k default; every 64k–128k slice split
+  across two assistant messages, and plain-text mode dropped message 1, failing all four first-wave
+  slices. Archived workflow: `aa-cli/workflows/archive/aa-hub-rooms.workflow.ts`.
+
+  Rules from it:
+  - Never shell out to `claude -p` (or any agent CLI) inside an `action()` node; use native
+    `agent()` steps (ACPX streams full replies and continues past `max_tokens`) or `slices.py`.
+  - Never set an explicit output token cap without verifying the model's real default first (setting
+    64k cuts a 128k default in half).
+  - Keep every workflow definition in a tracked repository path (never only in scratch or untracked
+    run folders) and pilot one slice live before fanning out.
+
 Add a dated entry here for each event like this, and cite its record.
 
 ## Project memory

@@ -37,6 +37,7 @@ Design the smallest graph that does the job, teach each stage what it needs with
 - Scope commands; do not strip the shell from a coding stage that needs a compile loop.
 - Give a finding stage the same reach for submitting as for reading. Narrowing only what it may submit throws away what it found.
 - Watch loaded Claude settings: their allow rules can widen a step's list.
+- Never shell out to `claude -p` (or any agent CLI) inside an `action()` node — use native `agent()` steps so ACPX streams full replies and continues past `max_tokens` — never set an explicit output token cap without verifying the model's real default first (setting 64k halves a 128k default), and keep workflow files in a tracked repo folder rather than scratch.
 
 ### Concurrency
 

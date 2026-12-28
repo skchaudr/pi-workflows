@@ -67,6 +67,7 @@ Never strip shell access from a coding stage unilaterally—it breaks observe–
 - **Don't read `cwd` from `action()` context:** `WorkflowActionContext` has no `cwd` field; the runner process spawns in `--cwd`, so use `process.cwd()` inside `action({ run })`.
 - **Don't return explicit `undefined` properties from `validate` or `action()`:** Every step output is checked with a strict JSON round-trip (`canonicalJson`). Omit optional keys instead of setting `key: undefined`.
 - **Don't skip live smoke tests on a new harness/model pairing:** A 1-node read-only smoke test (~15–30s) catches wrong ACP model IDs, hook conflicts, or auth issues before a multi-stage run.
+- **Don't shell out to `claude -p` (or another agent CLI) inside an `action()` node, don't stage workflows only in scratch/untracked folders, and don't set an explicit output token cap without verifying the model's real default:** Native `agent()` steps stream through ACPX and continue past `max_tokens`, whereas plain-text CLI mode drops every message before the last; setting 64k on a 128k-default model cuts the cap in half and triggers multi-message truncation.
 - **Don't strip recovery contracts:** Preserve post-workflow recovery turns and missing-submission reminders (see [DESIGN_PHILOSOPHY.md](DESIGN_PHILOSOPHY.md#required-recovery-behavior)).
 
 ---
