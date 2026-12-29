@@ -42,6 +42,7 @@ Design the smallest graph that does the job, teach each stage what it needs with
 ### Concurrency
 
 - Graph edges do not fork. Run N-way work inside one `action` (`Promise.all` over child sessions) or as independent child runs.
+- **Parallel Claude slices over ACPX are already proven—do not re-test.** Launch separate concurrent PIW runs of a single-slice workflow (`build-slice`, 10 runs Dec 15; `build-hub-slice`, 9 runs, 4 at a time Dec 22; see [workflow-hub](../../skills/parallel-slices/examples/workflow-hub/README.md) and [precedents](../../docs/WORKFLOW_PRECEDENTS.md#ten-slices-from-scout-to-live-review)), rather than looping serially or shelling out to `claude -p`.
 - Know the server's concurrency limit. Queued runs keep the definition they started with.
 
 ### Gates and checks

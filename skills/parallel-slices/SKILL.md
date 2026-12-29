@@ -8,7 +8,7 @@ compatibility: Requires an authorized model endpoint and a task-local dispatch s
 
 You coordinate: prepare contracts, send independent text-only requests, then review and integrate the returned files. The generation model does not browse, run commands, or edit the repository. This is a working method, not a built-in executable workflow. Do not invent a `workflow start` call for it. Loaded inside an active workflow step, complete that step within its contract; do not start a nested workflow or acquire additional authority.
 
-For a new design, compare the [viewer, ACPX, GDAD and gated workflow runs](../../docs/WORKFLOW_PRECEDENTS.md) before choosing a runner. Use the ledger below for sizing.
+For a new design, compare the [viewer, ACPX, GDAD and gated workflow runs](../../docs/WORKFLOW_PRECEDENTS.md) before choosing a runner. Use the ledger below for sizing. **Proven routes (do not re-test):** Neon slices run concurrently through `slices acp`; Claude slices run concurrently over ACPX as separate parallel PIW runs (`build-slice`, 10 runs; `build-hub-slice`, 9 runs, 4 at a time).
 
 ## When to reach for it
 
@@ -112,6 +112,14 @@ slices acp TASKS.py [--only a,b] [--rex]           # send; --rex gives each slic
 - [The ACP runbook](references/acp-neon-runbook.md) shows a full run end to end. Its task file and paths are one past run's (the seven `acpx-piw-slices`), not a template.
 
 **Smoke run.** When the user asks for a smoke test of acpx, they mean exercising the path, not testing against it: send a few tiny slices whose only job is to prove the route works. [`examples/acpx-smoke/tasks.py`](examples/acpx-smoke/tasks.py) has three: no context, one excerpt, one shared interface pasted in the prompt. Dry-run it, send it (a smoke run is a pilot, so it needs the same authorization as any send), then read each `_returns/<id>.usage.json` and confirm the return parsed, the model and thought level matched, and no tool call was rejected. Do not integrate its files; they are throwaways. Adapt the example's slices to the thing the user wants exercised, and keep them to one tiny file each.
+
+### Claude slices in parallel (PIW over ACPX)
+
+Already proven—do not re-test or debate whether parallel Claude ACPX slices work. Launch separate concurrent PIW runs of a single-slice workflow (precedents: `build-slice`, 10 runs on 2026-12-15 in [precedents](../../docs/WORKFLOW_PRECEDENTS.md#ten-slices-from-scout-to-live-review); `build-hub-slice`, 9 runs, 4 at a time on 2026-12-22 in [workflow-hub](examples/workflow-hub/README.md)).
+
+- Never shell out to `claude -p` in an `action()` node for concurrency; launch independent PIW child runs instead.
+- For large or multi-file Claude slices, use `expectedOutput: assistantMessage()` so ACPX streams plain text and continues past `max_tokens`, and validate/save the `=== FILE: ... ===` blocks in a follow-up `action` step using `slices.py`'s parser (since `assistantMessage()` cannot combine with `validate`).
+- Pin exact model IDs (e.g., `claude-opus-5-6`) rather than floating aliases like `opus`. If `acpx`'s adapter embeds an older Claude CLI that rejects a newer model ID, point `CLAUDE_CODE_EXECUTABLE` at the installed Claude binary instead of switching to a floating alias.
 
 Read every dry-run prompt in `<tasks>_out/_prompts/`, not just the sizes. Run the engine in a named tab the user can watch (for example a Rex tab), tell them its name, and leave it open. Do not pipe its output through anything that holds it until exit.
 
