@@ -95,6 +95,12 @@ Astra's own assessment of the scout gaps, verbatim:
 
 For an audit, use the relevant machine's `~/.pi/agent/workflows/state.sqlite` read-only. Join `runs` to `node_attempts` by `run_id`, inspect outputs via `output_hash = blobs.blob_hash`, and join `human_decisions` to `human_decision_resolutions` by `decision_id`. Native ACPX flow manifests live separately under `~/.acpx/flows/runs/`. Use the PIW server for live controls.
 
+### The review that crashed itself
+
+December 28, 2026, `grok-build`, `.pi/workflows/fork-round-3.workflow.ts`, run `20261229T005337686Z-fork-round-3-12d1a5e0`.
+
+Rounds 1 and 2 of the Grok TUI upgrade were installed on both Macs without the main requests being finished or checked on screen, and when Sab asked for the leftovers, the agent mixed in `grok acpx` workflow features Sab had never asked for and made them part of round 3. Claude (Opus 5.6) then rewrote the round 3 workflow without checking its scope against Sab's own words, marked those features as must-pass, and told the reviewer to message a running step while forbidding it to start a workflow, so the reviewer messaged its own step and the review crashed. Claude had written no recovery for a crashed review and treated stopping as the safe outcome, so the run went to a gate that falsely said nobody had used the build, and after days of work a finished build with most of what Sab asked for still had not shipped.
+
 ## Proposed pilot
 
 [Spec to preview](plans/2026-12-18-spec-to-preview.md) uses an approved HTML mockup as a browser test for a React implementation. Only the reference page has been exercised so far.
