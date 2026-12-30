@@ -115,6 +115,8 @@ class FakeRuntime implements AcpxStepRuntime {
       events?: AcpRuntimeEvent[];
       /** Emulated acpx cancel artifacts, yielded after `cancel` interrupts the turn. */
       eventsAfterCancel?: AcpRuntimeEvent[];
+      /** A test-only gate for one streamed event. */
+      beforeEvent?: (event: AcpRuntimeEvent) => Promise<void>;
     } = {},
   ) {}
 
@@ -164,7 +166,10 @@ class FakeRuntime implements AcpxStepRuntime {
     cancelEvents: AcpRuntimeEvent[],
     cancelledTurn: Promise<void>,
   ): AsyncGenerator<AcpRuntimeEvent> {
-    for (const event of turnEvents) yield event;
+    for (const event of turnEvents) {
+      await this.options.beforeEvent?.(event);
+      yield event;
+    }
     if (cancelEvents.length > 0) {
       await cancelledTurn;
       for (const event of cancelEvents) yield event;
@@ -386,6 +391,88 @@ describe("AcpxStepExecutor", () => {
       }),
     ]);
     expect(() => process.kill(runtime().client!.pid, 0)).toThrow();
+  });
+
+  it("holds Claude's accepted submit reply for the usage update after its workflow call starts", async () => {
+    let releaseUsageUpdate: () => void = () => undefined;
+    let signalUsageUpdateReached: () => void = () => undefined;
+    let signalAccepted: () => void = () => undefined;
+    const usageUpdateGate = new Promise<void>((resolve) => (releaseUsageUpdate = resolve));
+    const usageUpdateReached = new Promise<void>((resolve) => (signalUsageUpdateReached = resolve));
+    const accepted = new Promise<void>((resolve) => (signalAccepted = resolve));
+    let answer: ToolAnswer | undefined;
+    const workflowCall: AcpRuntimeEvent = {
+      type: "tool_call",
+      text: "submit",
+      toolCallId: "call-submit",
+      title: "workflow",
+      status: "in_progress",
+      rawInput: submit({ answer: 4 }),
+    };
+    const usageUpdate: AcpRuntimeEvent = {
+      type: "status",
+      text: "usage updated",
+      tag: "usage_update",
+      used: 42_000,
+      size: 200_000,
+    };
+    const { executor, runtime } = await setup(
+      [async (call) => void (answer = await call(submit({ answer: 4 })))],
+      {},
+      {
+        events: [workflowCall, usageUpdate],
+        beforeEvent: async (event) => {
+          if (event === usageUpdate) {
+            signalUsageUpdateReached();
+            await usageUpdateGate;
+          }
+        },
+      },
+    );
+    const run = executor.runAgentStep(
+      makeRequest({
+        accept: async (output) => {
+          signalAccepted();
+          return { ok: true as const, value: output };
+        },
+      }),
+      new AbortController().signal,
+    );
+    await accepted;
+    await usageUpdateReached;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(answer).toBeUndefined();
+    expect(runtime().cancels).toBe(0);
+
+    releaseUsageUpdate();
+    await expect(run).resolves.toEqual({ output: { answer: 4 } });
+    expect(answer).toMatchObject({ isError: false, text: expect.stringContaining("accepted") });
+    expect(runtime().cancels).toBe(1);
+  });
+
+  it("falls back to cancellation after the existing grace when Claude omits the usage update", async () => {
+    let answer: ToolAnswer | undefined;
+    const { executor, runtime } = await setup(
+      [async (call) => void (answer = await call(submit({ answer: 4 })))],
+      { abortGraceMs: 20 },
+      {
+        events: [
+          {
+            type: "tool_call",
+            text: "submit",
+            toolCallId: "call-submit",
+            title: "workflow",
+            status: "in_progress",
+            rawInput: submit({ answer: 4 }),
+          },
+        ],
+      },
+    );
+    await expect(executor.runAgentStep(makeRequest(), new AbortController().signal)).resolves.toEqual(
+      { output: { answer: 4 } },
+    );
+    expect(answer).toMatchObject({ isError: false, text: expect.stringContaining("accepted") });
+    expect(runtime().cancels).toBe(1);
   });
 
   it("returns a rejected submission's error to the model, which then corrects it", async () => {

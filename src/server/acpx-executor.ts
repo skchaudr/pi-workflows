@@ -648,6 +648,11 @@ class AcpxStep {
   private unsubmitted = false;
   /** Visible text of the current turn since its last tool call. */
   private reply = "";
+  /** Open workflow tool calls, used only to wait for Claude's post-call usage update. */
+  private readonly workflowToolCalls = new Map<
+    string,
+    { usageUpdateSeen: boolean; resolveUsage?: () => void }
+  >();
   /** The step failed in a way that may have left its shared session unusable. */
   private broken = false;
 
@@ -872,6 +877,7 @@ class AcpxStep {
     text: string,
   ): Promise<{ stopReason?: string; interrupted: boolean }> {
     this.reply = "";
+    this.workflowToolCalls.clear();
     const turn = runtime.startTurn({
       handle,
       text,
@@ -889,6 +895,7 @@ class AcpxStep {
       this.request.onActivity,
       () => !interrupted && this.reportingLive(),
       replies ? (event) => this.collectReply(event) : undefined,
+      this.options.agent === "claude" ? (event) => this.observeTurnEvent(event) : undefined,
     );
     finished.then(
       () => (this.turnFinished = true),
@@ -936,6 +943,61 @@ class AcpxStep {
   private collectReply(event: AcpRuntimeEvent): void {
     if (event.type === "tool_call") this.reply = "";
     if (event.type === "text_delta" && event.stream !== "thought") this.reply += event.text;
+  }
+
+  /**
+   * Claude can expose its completed message usage after the workflow tool starts. That update
+   * carries context-window occupancy rather than token totals, so it is only a timing signal.
+   */
+  private observeTurnEvent(event: AcpRuntimeEvent): void {
+    if (event.type === "tool_call") {
+      const toolCallId = event.toolCallId;
+      if (toolCallId === undefined) return;
+      const existing = this.workflowToolCalls.get(toolCallId);
+      const rawInput =
+        event.rawInput !== null &&
+        typeof event.rawInput === "object" &&
+        !Array.isArray(event.rawInput)
+          ? (event.rawInput as Record<string, unknown>)
+          : undefined;
+      if (
+        event.status === "completed" ||
+        event.status === "failed" ||
+        event.status === "cancelled"
+      ) {
+        this.workflowToolCalls.delete(toolCallId);
+        return;
+      }
+      if (
+        rawInput?.action === "submit" &&
+        rawInput.requestId === this.request.contract.requestId
+      ) {
+        this.workflowToolCalls.set(toolCallId, existing ?? { usageUpdateSeen: false });
+      }
+      return;
+    }
+    if (event.type !== "status" || event.tag !== "usage_update") return;
+    for (const call of this.workflowToolCalls.values()) {
+      call.usageUpdateSeen = true;
+      call.resolveUsage?.();
+    }
+  }
+
+  /**
+   * Hold an accepted Claude submit reply until its message-level usage update arrives. The
+   * existing abort grace bounds the wait when an adapter omits that update. Other agents and
+   * uncorrelated calls keep their current immediate-submit behavior.
+   */
+  private async waitForClaudeSubmitUsageUpdate(): Promise<void> {
+    if (this.options.agent !== "claude") return;
+    const calls = [...this.workflowToolCalls.values()];
+    const call = calls.length === 1 ? calls[0] : undefined;
+    if (call === undefined || call.usageUpdateSeen) return;
+    let resolveUsage: () => void = () => undefined;
+    const usageUpdate = new Promise<void>((resolve) => (resolveUsage = resolve));
+    call.resolveUsage = resolveUsage;
+    await settleWithin(usageUpdate, this.graceMs);
+    if (call.resolveUsage === resolveUsage) delete call.resolveUsage;
   }
 
   /** Answer one ACP permission request through the gate's backstop and show the decision. */
@@ -1057,6 +1119,7 @@ class AcpxStep {
       };
     }
     this.accepted = { value: result.value };
+    await this.waitForClaudeSubmitUsageUpdate();
     this.settle();
     return {
       ok: true,
@@ -1179,9 +1242,11 @@ async function finishTurn(
   onActivity: ((body: StepActivityBody) => void) | undefined,
   isStepLive: () => boolean,
   collect: ((event: AcpRuntimeEvent) => void) | undefined,
+  observe: ((event: AcpRuntimeEvent) => void) | undefined,
 ): Promise<AcpRuntimeTurnResult> {
   try {
     for await (const event of turn.events) {
+      observe?.(event);
       collect?.(event);
       if (isStepLive()) reportTurnEvent(onActivity, event);
     }
