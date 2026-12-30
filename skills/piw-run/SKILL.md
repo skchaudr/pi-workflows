@@ -25,7 +25,7 @@ The `workflow` tool schema is the authority for call shapes. The current step me
 - `pause`, `resume` and `cancel` act on the current active run. One active workflow per session.
 - `answer` completes the exact ordinary checkpoint request. It cannot finish an agent step or a protected `humanDecision()` gate; those need the authorized human channel.
 - Do not poll a workflow that schedules its own work. Use the `monitor` skill for monitoring requests.
-- Running and queued runs keep their original definition. Explain what a new run would repeat before proposing a restart.
+- A changed definition file parks a queued or running run as `workflowSourceChanged` until the source is restored and resumed, or the run is cancelled. Explain what a new run would repeat before proposing a restart.
 - If a stage fails or produces no required output, preserve accepted work. Route the problem to the stage that owns the fix, retry only the affected work within the agreed limits, verify and continue. See [Recover and finish](#recover-and-finish).
 
 ## Complete a step

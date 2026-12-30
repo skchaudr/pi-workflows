@@ -1,5 +1,13 @@
 # AGENTS.md
 
+## The code is the authority, not the docs
+
+Sab's rule, 2026-12-30. When a doc, skill or plan describes behaviour that the code contradicts, the
+code is right. Fix the text or remove it. Do not open a question about which one wins. Plans that
+are finished or abandoned go to `docs/archive/`.
+
+This covers descriptions of behaviour. The rules in this file are instructions, and they still bind.
+
 ## Memorable events
 
 Read these before you design, change or launch a workflow. Each one cost a real run.

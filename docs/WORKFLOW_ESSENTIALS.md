@@ -62,7 +62,7 @@ Never strip shell access from a coding stage unilaterally—it breaks observe–
 
 ### Don't
 
-- **Running and queued runs keep their original definition.** A new definition applies to a new run. Editing the file does not authorize cancellation or a restart.
+- **A changed definition file parks a queued or running run.** The runner checks the source before it loads the workflow and parks a mismatch as `workflowSourceChanged`. The operator restores the source and resumes, or cancels. A new definition applies to a new run. Editing the file does not authorize cancellation or a restart.
 - **Don't rely on prompting for hard boundaries:** Put build caps, tool restrictions, and approval pauses in graph nodes and harness allowlists, not polite instructions.
 - **Don't read `cwd` from `action()` context:** `WorkflowActionContext` has no `cwd` field; the runner process spawns in `--cwd`, so use `process.cwd()` inside `action({ run })`.
 - **Don't return explicit `undefined` properties from `validate` or `action()`:** Every step output is checked with a strict JSON round-trip (`canonicalJson`). Omit optional keys instead of setting `key: undefined`.

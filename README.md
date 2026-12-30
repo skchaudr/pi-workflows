@@ -95,7 +95,7 @@ versioned local client protocol. See [SQLite state](docs/SQLITE_STATE.md).
 One message path handles steps, resumed work, human decisions, notifications,
 terminal results, and explicit follow-ups. The extension tracks exact Pi branch
 and turn evidence. Checkpoints stay in the same run, responses target exact
-requests, and terminal notices do not start model turns. Execution status stays
+requests, and a terminal result starts a model turn unless the run was cancelled. Execution status stays
 separate from model activity.
 
 ## Quick start
@@ -134,8 +134,9 @@ run when no live owner holds it. A checkpoint waits until `/workflow answer
 <json-or-text>` supplies its input.
 
 Trailing text becomes `{ task: "..." }`, and `--input-json {"key": "value"}`
-passes arbitrary input. The names `answer`, `cancel`, `list`, `pause`, `resume`,
-and `status` are reserved and rejected as workflow names.
+passes arbitrary input. The names `answer`, `cancel`, `change-settings`, `list`, `pause`,
+`queue-follow-up`, `remove-follow-up`, `resume`, and `status` are reserved and
+rejected as workflow names.
 
 A workflow can also expose [settings that change during a
 run](docs/2026-08-25-workflow-settings.md) and queue [normal follow-up work

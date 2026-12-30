@@ -159,8 +159,8 @@ recorded active turn, run, session, and message, with no later user or custom
 input in the active branch. Neither a session view nor an old branch entry alone
 proves that a message caused the current turn.
 
-Only pending, unpaused agent requests and explicit follow-ups can open model
-turns. Decisions, notifications, and terminal notices cannot. A stale start can
+Only pending, unpaused agent requests, non-cancelled terminal results, and explicit
+follow-ups can open model turns. Decisions and notifications cannot. A stale start can
 adopt an already closed result but cannot create new activity. An identity
 mismatch is rejected before a turn changes.
 
@@ -180,7 +180,8 @@ A terminal workflow outcome cancels pending messages but does not fabricate Pi t
 An aborted pending step pauses its run. Resume retains the request and attempt,
 advances the request revision, and creates one resumed step message when needed.
 A protected decision keeps its answer revision and decision message. A missing
-submission stays pending: the workflow server adds no reminder turn or hidden retry limit.
+submission stays pending. The server sends up to two reminder turns, then fails the run
+with `missingSubmission`.
 
 Durable execution status and the visible status remain separate. A completed run remains
 completed during reporting or follow-up work. An agent request can remain durably waiting

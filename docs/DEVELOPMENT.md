@@ -14,7 +14,7 @@ src/resource-managers/ durable resources, queue, reconciliation, effects, child 
 src/server/      global server, local protocols, resolvers, and runner supervision
 src/extension/   thin Pi client: commands, workflow tool, and origin-session bridge
 src/viewer/      standalone read-only views over runs and managed resources
-tui/             Rust piw viewer, bounded SQLite projection, and replay server
+tui/             Rust piw viewer and replay server
 ```
 
 The dependency direction is enforced by `slophammer.yml`. `src/workflows`
@@ -27,7 +27,7 @@ scheduling. `src/server` may import resource manager stores and workflow stores,
 but the server event loop never loads workflow or resource manager definitions.
 Resolver and runner child entry points load those definitions. The extension uses static
 built-in metadata and never imports the workflow engine. The extension and
-viewer never import each other. The viewer reads SQLite state in read-only mode,
+viewer never import each other. The viewer reads state through the live client protocol,
 so it works from any process.
 
 Within `src/render`, `graph.ts` computes a pure layered layout (ported from

@@ -309,7 +309,7 @@ Autoimplement prepares a ready PR by default. It merges only when its input expl
 
 ## Monitor repair
 
-Monitor authorizes routine bounded repair by default. Set `repair: false` when a run must remain observation-only. The repair path is:
+Monitor authorizes routine bounded repair by default. The repair path is:
 
 ```text
 check
