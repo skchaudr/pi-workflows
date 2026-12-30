@@ -30,14 +30,14 @@ A slice comes in one of two sizes. Name which one each slice is when you propose
 
 | | Small slice: edit list | Large slice: code generation |
 | :-- | :-- | :-- |
-| Returns | old/new pairs against existing files; each old block copied verbatim from current source | one whole new file, usually hundreds of lines |
+| Returns | old/new pairs against existing files; each old block copied verbatim from current source | one whole new file, from a few hundred lines to about 3,000 |
 | Use it for | a change spread over many sites in existing code that one contract can describe | a new module, component or test file whose public surface you can write down now |
 | Input | large next to the output: every region it edits goes in verbatim | small: the interfaces it calls, not the code around them |
-| Ledger | 2026-11-27: 6 edits, then 30, every old block matched once; 30k–47k tokens in; 3 fix rounds while integrating | 2026-12-02 (GDAD): 20 files of 64–731 lines, 2.7k–6.4k in, 166/166 tests passed with no fixes |
+| Ledger | 2026-11-27: 6 edits, then 30, every old block matched once; 30k–47k tokens in; 3 fix rounds while integrating | 2026-11-19: files of up to 2,421 lines, integrated; 2026-12-24 (Fable): up to 2,016 new lines in one call; 2026-12-02 (GDAD): 20 small files, 166/166 tests passed, removed the next day because the user had not accepted the work |
 | Main risk | an old block that no longer matches, or matches twice, because the source moved after the excerpt was cut | the output cap: on 2026-11-21 thinking shared the 64k cap with the file and cut off 3 of 6 returns |
 
 - Cut a small slice's excerpts from the source as it is at send time, and send it after any slice whose edits it overlaps has been applied.
-- A large slice longer than the longest whole return on record (731 lines, 25.3 KB) is untested. Pilot it, or split the file along its own seams.
+- One call can own a file of 1,000 to 3,000 lines: 34 of the 152 slices measured through 2026-12-28 did ([lines per call](references/runs.md#lines-per-call)). Do not split a file only because it is long. What cut files off on 2026-11-21 was thinking sharing the output cap, so check the cap. Pilot anything past about 3,100 new lines, the largest on record.
 - One batch can mix both: large slices write the new files, small slices adapt the existing call sites to them, and the coordinator does the few-line wiring.
 
 ## Keep it light
