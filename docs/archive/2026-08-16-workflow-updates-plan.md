@@ -435,7 +435,7 @@ npx oxfmt --check README.md docs
 python3 ~/.pi/agent/skills/kill-ai-smell/check.py docs/WORKFLOW_UPDATES.md
 python3 ~/.pi/agent/skills/kill-ai-smell/check.py docs/WORKFLOW_STEP_MESSAGES.md
 python3 ~/.pi/agent/skills/kill-ai-smell/check.py docs/MONITOR.md
-python3 ~/.pi/agent/skills/kill-ai-smell/check.py docs/plans/2026-08-16-workflow-updates-plan.md
+python3 ~/.pi/agent/skills/kill-ai-smell/check.py docs/archive/2026-08-16-workflow-updates-plan.md
 ```
 
 Run package and real-Pi checks again after updating OnurPi. Run the tools skill sync in dry-run mode before applying it.

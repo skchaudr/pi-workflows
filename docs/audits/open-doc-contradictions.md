@@ -29,7 +29,7 @@ git show 23018be:docs/audits/piw-vision-ledger-2026-12-17.md
 ### D1. Is the post-workflow recovery turn shipped or pending?
 
 - Pending: `AGENTS.md:146` and `docs/DESIGN_PHILOSOPHY.md:45` say it still needs restoration.
-- Shipped: `docs/2026-09-08-workflow-recovery-plan.md:5` says `status: implemented`, and the limits
+- Shipped: `docs/archive/2026-09-08-workflow-recovery-plan.md:5` says `status: implemented`, and the limits
   exist in `src/server/recovery.ts:6-8`.
 - Options: (a) declare it restored and delete the "pending" lines; (b) keep "pending" until one
   named real-model live E2E proves it; (c) split it: reminders shipped, general turn not.
@@ -77,7 +77,7 @@ Answer:
 
 - 47 files in `docs/plans/` and 15 dated files at the top of `docs/` sit beside the current docs
   with no marker.
-- Example: `docs/plans/2026-08-23-sqlite-state-plan.md:84` has viewers opening the database, and
+- Example: `docs/archive/2026-08-23-sqlite-state-plan.md:84` has viewers opening the database, and
   `docs/SQLITE_STATE.md:69` says no other process opens it.
 - Options: (a) move them all to `docs/archive/` under a "historical" banner; (b) keep only the
   plans not yet implemented; (c) leave them in place, add a banner and an index.

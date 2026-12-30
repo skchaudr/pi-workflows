@@ -1,6 +1,6 @@
 # Workflow messages in Pi
 
-This page describes workflow delivery, including the post-workflow model turn and bounded submission reminders from the [workflow recovery plan](2026-09-08-workflow-recovery-plan.md).
+This page describes workflow delivery, including the post-workflow model turn and bounded submission reminders from the [workflow recovery plan](archive/2026-09-08-workflow-recovery-plan.md).
 
 ## Goal
 

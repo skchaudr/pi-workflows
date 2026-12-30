@@ -42,7 +42,7 @@ Replace the example values below with facts from the conversation, then make one
   "input": {
     "task": "Implement the selected control-loop plan end to end.",
     "plan": {
-      "canonicalDocument": "docs/plans/2026-09-11-reusable-workflow-control-loop-plan.md",
+      "canonicalDocument": "docs/archive/2026-09-11-reusable-workflow-control-loop-plan.md",
       "summary": "Add a reusable control loop and use it in Autoimplement.",
       "requirements": [
         "Return expected branch failures and timeouts to the controller.",
@@ -56,7 +56,7 @@ Replace the example values below with facts from the conversation, then make one
     "baseBranch": "main",
     "workspaceMode": "auto",
     "merge": false,
-    "documents": ["docs/plans/2026-09-11-reusable-workflow-control-loop-plan.md"]
+    "documents": ["docs/archive/2026-09-11-reusable-workflow-control-loop-plan.md"]
   }
 }
 ```

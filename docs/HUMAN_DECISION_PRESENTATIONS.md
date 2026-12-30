@@ -4,7 +4,7 @@ Human decision requests separate their canonical
 subject from the complete readable message shown to an operator. Human decisions use
 one v1 contract with no legacy body form or parallel schema version.
 The implementation plan is in
-[the human decision presentations plan](plans/2026-08-19-human-decision-presentations-plan.md).
+[the human decision presentations plan](archive/2026-08-19-human-decision-presentations-plan.md).
 
 A human decision contains machine data and a separate message for the operator.
 pi-workflows stores and validates the machine data. Pi and Telegram render only

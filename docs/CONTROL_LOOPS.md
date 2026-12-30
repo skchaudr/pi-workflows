@@ -345,4 +345,4 @@ A workflow that adopts the helper also tests every route, every return, completi
 - [Workflow authoring reference](WORKFLOWS.md)
 - [Workflow composition](WORKFLOW_COMPOSITION.md)
 - [Design philosophy](DESIGN_PHILOSOPHY.md)
-- [Add reusable workflow control loops](plans/2026-09-11-reusable-workflow-control-loop-plan.md)
+- [Add reusable workflow control loops](archive/2026-09-11-reusable-workflow-control-loop-plan.md)

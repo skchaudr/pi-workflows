@@ -6,7 +6,7 @@ date: 2026-08-21
 
 # Guarantee one successor turn after workflow interruption
 
-> Historical plan. The [durable execution plan](../2026-09-06-durable-execution-plan.md) supersedes its continuation, scheduling, and automatic model-turn choices. Use the current reference pages for the implemented contract.
+> Historical plan. The [durable execution plan](2026-09-06-durable-execution-plan.md) supersedes its continuation, scheduling, and automatic model-turn choices. Use the current reference pages for the implemented contract.
 
 Pi Workflows can stop the active agent turn before the agent receives a tool result or can take its next action. This happens when an active workflow step is cancelled, times out, loses its queue claim, or is interrupted by a controller. The workflow can also return a successful start result and then fail asynchronously before it sends its first prompt. In that case, the user can see a UI error while the model still believes that the workflow started successfully.
 
@@ -17,7 +17,7 @@ This plan replaces the earlier corrective-notification idea. A corrective messag
 Related documents:
 
 - [Deferred workflow turns](../DEFERRED_TURNS.md)
-- [Make deferred workflow launches durable](../2026-08-20-durable-workflow-launch-plan.md)
+- [Make deferred workflow launches durable](2026-08-20-durable-workflow-launch-plan.md)
 - [Route workflow reports to their starting session](2026-08-13-session-addressed-workflow-notifications-plan.md)
 - [Workflow authoring reference](../WORKFLOWS.md)
 

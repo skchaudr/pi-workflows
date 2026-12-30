@@ -484,7 +484,7 @@ silently replaying work. A later explicit user request can authorize new work.
 Queued follow-ups wait for the source's terminal turn to finish successfully. Another
 workflow started during recovery must also release the session before a follow-up
 can run. Cancellation or interrupted recovery keeps those follow-ups from running
-automatically. These rules implement the [workflow recovery plan](2026-09-08-workflow-recovery-plan.md).
+automatically. These rules implement the [workflow recovery plan](archive/2026-09-08-workflow-recovery-plan.md).
 
 ### compute
 
@@ -893,7 +893,7 @@ explicit option, and writes a detailed plan. It includes `plain-summary` to show
 the chosen plan, its main steps, and the rejected options in one assistant
 message without a character or sentence limit. The detailed records remain in
 the run bundle. See
-[Capture the user's complete intent in Autoplan](plans/2026-08-25-autoplan-user-intent-capture-plan.md)
+[Capture the user's complete intent in Autoplan](archive/2026-08-25-autoplan-user-intent-capture-plan.md)
 for the selected design and implementation plan.
 
 The standalone `autodoc` workflow finds an already selected plan, records it in
@@ -931,7 +931,7 @@ Autoimplement uses batches for pi-reviewer and pending CI watches. It keeps mode
 
 Autoimplement inspects every pull request before it waits for CI. It accepts only supported pending `gh pr checks --watch` or `gh run watch` descriptors and binds each one to the validated pull request as `gh pr checks <PR URL> --watch`. Repository and pull-request overrides are rejected. One watch lasts at most five minutes. A failed or timed-out watch affects only its pull request. When checks remain pending, the model runs more useful local tests before checking CI again. Autoimplement does not invent an ETA.
 
-The action abort signal stops active command process groups and prevents queued commands from starting. Accepted outputs use immutable events and content-addressed blobs. An interrupted unaccepted batch runs again because batch commands are read-only or isolated local checks. Progress updates contain metadata only and never control routing. Truncated reviewer or CI output cannot count as clean. See [Run independent commands in bounded batches](plans/2026-08-20-bounded-command-batches-plan.md) for the complete contract and implementation plan.
+The action abort signal stops active command process groups and prevents queued commands from starting. Accepted outputs use immutable events and content-addressed blobs. An interrupted unaccepted batch runs again because batch commands are read-only or isolated local checks. Progress updates contain metadata only and never control routing. Truncated reviewer or CI output cannot count as clean. See [Run independent commands in bounded batches](archive/2026-08-20-bounded-command-batches-plan.md) for the complete contract and implementation plan.
 
 A branch blocker does not end Autoimplement by itself. The controller can repair, retry, redesign, move to another safe branch, or return blocked. A blocked decision requires current evidence and at least one checked alternative. The loop permits at most 40 accepted decisions and removes a route after three consecutive returns with the same stable facts. Changed evidence resets that route count. If the controller itself fails or times out three times without an accepted decision, Autoimplement returns a normal blocked result. These limits prevent blind retries while allowing real progress.
 
@@ -966,7 +966,7 @@ The workflow publishes aggregate and per-agent `pi-workflows.progress.v1` tracks
 
 Serial mode still uses two child sessions, and parallel mode still uses five. Review prompts, review areas, strict result validation, verdicts, and progress stay unchanged. After verification, an assistant-message agent shows the full bounded report verbatim. A mismatch stops before summary generation. The graph then includes `plain-summary`, which shows a short plain-language explanation with the verdict and the most important next action. The detailed response always settles before the summary starts. A final compute node returns the original strict result, so presentation cannot change the verdict. Sanity Check creates no extra terminal model turn.
 
-The CLI, JSON or RPC stream, temporary prompt file, standard-output cap, subprocess fallback, shared child runtime, and blanket child-extension ban are not retained. See [the Sanity Check plan](plans/2026-08-21-sanity-check-plan.md) for the selected implementation and test boundaries.
+The CLI, JSON or RPC stream, temporary prompt file, standard-output cap, subprocess fallback, shared child runtime, and blanket child-extension ban are not retained. See [the Sanity Check plan](archive/2026-08-21-sanity-check-plan.md) for the selected implementation and test boundaries.
 
 ### Built-in monitor
 
@@ -1105,7 +1105,7 @@ Headless RPC execution receives the same complete prompt without TUI metadata.
 Workflow notifications use a custom message with `triggerTurn: false`, so a
 notification does not start an assistant response. Step prompts, decisions, notifications, terminal results, and follow-ups use the same saved workflow-message contract and extension coordinator. Initial and resumed prompts use the same step kind. See
 [Workflow messages in Pi](WORKFLOW_STEP_MESSAGES.md) and the approved
-[workflow-message restoration plan](2026-09-02-unify-workflow-messages-plan.md).
+[workflow-message restoration plan](archive/2026-09-02-unify-workflow-messages-plan.md).
 
 ## Agent prompt budget
 
@@ -1270,7 +1270,7 @@ Deleting a run tree removes its unreferenced blobs. SQLite can reuse those pages
 
 Retained runs keep complete resume and viewer behavior through the existing bounded reads. An expired deleted run no longer appears in lists and a direct view returns not found. Pi session history is not changed.
 
-This is a history policy, not a hard disk limit. Recent or protected runs can be large. See [SQLite state](SQLITE_STATE.md) and [the automatic state-retention plan](plans/2026-09-04-automatic-state-retention-plan.md) for the full safety and test contract.
+This is a history policy, not a hard disk limit. Recent or protected runs can be large. See [SQLite state](SQLITE_STATE.md) and [the automatic state-retention plan](archive/2026-09-04-automatic-state-retention-plan.md) for the full safety and test contract.
 
 ## Workflows started by resource managers
 

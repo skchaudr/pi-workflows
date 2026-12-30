@@ -2,11 +2,11 @@
 
 pi-workflows needs a reusable way to stop at a proposal and wait for a person. The same decision must appear in Pi and Telegram, and either channel must be able to continue the run. Workflows must be able to offer plain choices, choices that collect text, and choices that route back to planning.
 
-This document defines that behavior. The implementation is tracked in the [human decision gates plan](plans/2026-08-19-human-decision-gates-plan.md).
+This document defines that behavior. The implementation is tracked in the [human decision gates plan](archive/2026-08-19-human-decision-gates-plan.md).
 
 The [human decision presentation contract](HUMAN_DECISION_PRESENTATIONS.md)
 separates canonical subject data from the complete readable message shown in Pi
-and Telegram. Its [implementation plan](plans/2026-08-19-human-decision-presentations-plan.md)
+and Telegram. Its [implementation plan](archive/2026-08-19-human-decision-presentations-plan.md)
 preserves v1 records without rewriting them.
 
 ## Goals

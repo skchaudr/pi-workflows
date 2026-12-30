@@ -7,7 +7,7 @@ a recorded Pi conversation, themes, and remote viewing.
 
 ## Incremental projection
 
-The viewer uses the [incremental and virtualized viewer design](plans/2026-08-28-piw-incremental-viewer-plan.md).
+The viewer uses the [incremental and virtualized viewer design](archive/2026-08-28-piw-incremental-viewer-plan.md).
 
 The run list subscribes to small server-owned metadata views. Each row carries the server's step shape for that run (counts, the last step, and each step's status). It does not load trace, step contents, session, settings, or follow-up payloads. The server publishes a new bounded view only when its content changes.
 
@@ -29,7 +29,7 @@ The Rust client gives each selected run one decode state:
 
 Only the pending state shows `Loading run…`. The invalid state shows a safe error that names the failed section without including the run payload, session text, or artifact content. A newer snapshot or completed content request replaces the cached result, so a valid update clears an old error. Local sockets and WebSockets use the same decoder.
 
-The JSON wire shape and all version-1 schema identifiers remain unchanged. This behavior needs no state migration or compatibility path. See [Fix piw snapshot decoding](plans/2026-09-11-piw-snapshot-decoding-plan.md).
+The JSON wire shape and all version-1 schema identifiers remain unchanged. This behavior needs no state migration or compatibility path. See [Fix piw snapshot decoding](archive/2026-09-11-piw-snapshot-decoding-plan.md).
 
 ## Install
 
@@ -44,7 +44,7 @@ cargo install pi-workflows
 
 A viewer pane never looks up `piw` on its own `PATH`. The client is resolved once
 and passed in, so a pane always runs the client that belongs to the package that
-opened it. See [the client resolution plan](2026-09-21-piw-client-resolution-plan.md).
+opened it. See [the client resolution plan](archive/2026-09-21-piw-client-resolution-plan.md).
 
 The resolution order is:
 

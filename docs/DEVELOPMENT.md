@@ -3,7 +3,7 @@
 This document covers the standards for working on pi-workflows itself. For
 authoring workflows, see [WORKFLOWS.md](WORKFLOWS.md).
 
-The viewer follows the [incremental and virtualized viewer plan](plans/2026-08-28-piw-incremental-viewer-plan.md). Durable writers create revisioned target patches. Rust reads small run-list rows, bounded replay pages, and one shared watched-run projection. Rust and TypeScript share graph fixtures and the same retained scene contract.
+The viewer follows the [incremental and virtualized viewer plan](archive/2026-08-28-piw-incremental-viewer-plan.md). Durable writers create revisioned target patches. Rust reads small run-list rows, bounded replay pages, and one shared watched-run projection. Rust and TypeScript share graph fixtures and the same retained scene contract.
 
 ## Layout and boundaries
 

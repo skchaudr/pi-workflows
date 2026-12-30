@@ -7,13 +7,13 @@ status: complete
 
 # Simplify durable workflow execution
 
-> The decisions below to remove post-workflow model turns and missing-submission reminders are superseded by [Required recovery behavior](DESIGN_PHILOSOPHY.md#required-recovery-behavior) and the [workflow recovery plan](2026-09-08-workflow-recovery-plan.md). Both are required product behavior and still need runtime restoration. This plan records the earlier implementation; its completed status does not mean those requirements are satisfied.
+> The decisions below to remove post-workflow model turns and missing-submission reminders are superseded by [Required recovery behavior](../DESIGN_PHILOSOPHY.md#required-recovery-behavior) and the [workflow recovery plan](2026-09-08-workflow-recovery-plan.md). Both are required product behavior and still need runtime restoration. This plan records the earlier implementation; its completed status does not mean those requirements are satisfied.
 
 ## Goal
 
 Repeated failures have made Pi Workflows difficult to trust. In the reported incident, an agent step accepted a checkpoint answer, reserved a bad continuation, and left its original request pending. A correct submission then selected another pending request. The user approved one coordinated simplification rather than separate guards for each symptom.
 
-Each fact must have one owner, each response must target one exact request, and each additional action must have a declared reason. This plan follows [Design philosophy](DESIGN_PHILOSOPHY.md) and replaces the continuation and terminal-turn choices in the earlier [run-state plan](2026-09-04-workflow-run-state-plan.md). Existing authority, effect, source-verification, and durable-receipt protections remain requirements.
+Each fact must have one owner, each response must target one exact request, and each additional action must have a declared reason. This plan follows [Design philosophy](../DESIGN_PHILOSOPHY.md) and replaces the continuation and terminal-turn choices in the earlier [run-state plan](2026-09-04-workflow-run-state-plan.md). Existing authority, effect, source-verification, and durable-receipt protections remain requirements.
 
 ## Scope and authority
 

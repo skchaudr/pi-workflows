@@ -63,8 +63,8 @@ references. `workflow_messages` owns delivery evidence and the recovery stop rea
 `workflow_turns` owns exact turn identity and active elapsed time.
 `workflow_follow_ups` owns saved prompts. There is no separate recovery store or sender.
 
-The [workflow recovery plan](2026-09-08-workflow-recovery-plan.md) supersedes the
-no-turn behavior from the [durable execution plan](2026-09-06-durable-execution-plan.md),
+The [workflow recovery plan](archive/2026-09-08-workflow-recovery-plan.md) supersedes the
+no-turn behavior from the [durable execution plan](archive/2026-09-06-durable-execution-plan.md),
 while preserving same-run checkpoints and current ownership protections.
 This alpha schema changes in place. Incompatible state stays untouched and fails
 with the existing reset guidance; installation must not discard live work.

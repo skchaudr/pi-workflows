@@ -169,7 +169,7 @@ is no Operator Work to mix in, and no workflow commit, so there is nothing to la
 
 Candidate stays useful as a proposed concept for any workflow that does commit. The same
 name is used for the changed checkout verified against a base revision in autoimplement
-(`docs/WORKFLOWS.md`, `docs/2026-09-07-verification-recovery-plan.md`). Its proposed
+(`docs/WORKFLOWS.md`, `docs/archive/2026-09-07-verification-recovery-plan.md`). Its proposed
 identity is `(baseCommitOID, treeOID)`.
 
 Worked example of what Candidate guaranteed (design history): the operator has `config.rs`

@@ -13,7 +13,7 @@ When a workflow ends or fails, the regular Pi model must check whether the user'
 
 The user explicitly identified both behaviors as part of the design and required rules against removing them again. A finished workflow does not necessarily mean a finished user task. A workflow is a tool the regular model uses; it does not replace the model's responsibility for the task.
 
-This plan implements [Required recovery behavior](DESIGN_PHILOSOPHY.md#required-recovery-behavior). The runtime restoration and its validation are recorded in [pull request #88](https://github.com/osolmaz/pi-workflows/pull/88).
+This plan implements [Required recovery behavior](../DESIGN_PHILOSOPHY.md#required-recovery-behavior). The runtime restoration and its validation are recorded in [pull request #88](https://github.com/osolmaz/pi-workflows/pull/88).
 
 ## Required behavior
 

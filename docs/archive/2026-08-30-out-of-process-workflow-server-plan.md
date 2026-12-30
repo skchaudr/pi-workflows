@@ -12,7 +12,7 @@ A live workflow lost its lease while it was still working. The workflow engine k
 
 This plan fixes that failure first, then removes its root architectural cause. One user-level server will own workflow state. Each active run will execute in a supervised child process. Pi will become a client that starts work, presents interactive requests, and submits answers through documented extension APIs.
 
-[Workflow server](WORKFLOW_SERVER.md) defines the complete target process, protocol, state, recovery, and Pi integration contracts. This plan gives the implementation order and acceptance checks.
+[Workflow server](../WORKFLOW_SERVER.md) defines the complete target process, protocol, state, recovery, and Pi integration contracts. This plan gives the implementation order and acceptance checks.
 
 ## Goals
 

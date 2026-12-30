@@ -899,10 +899,10 @@ now gone from every file a person can open.
   that file's one inbound link.
 - A dated record keeps every fact it states. Only the names change.
 - Three wording faults came out of the review of that diff. One sentence in
-  `docs/2026-09-01-unified-workflow-client-plan.md` names three protocol schemas; the sweep produced
+  `docs/archive/2026-09-01-unified-workflow-client-plan.md` names three protocol schemas; the sweep produced
   two names that never existed, so the sentence now names the earlier request, response, and replay
   schemas without the retired identifiers. Two sentences in
-  `docs/plans/2026-07-30-piw-viewer-experience-plan.md` describe light and dark detection and the
+  `docs/archive/2026-07-30-piw-viewer-experience-plan.md` describe light and dark detection and the
   terminal background, so they now say `terminal` and not `server`.
 - Two faults that already existed on `main` are fixed here. `docs/DESIGN_PHILOSOPHY.md` said "The Pi
   extension servers the engine", which an earlier rename left behind, and it called the resource

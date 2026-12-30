@@ -4,7 +4,7 @@ pi-workflows can include one workflow inside another without copying nodes, prom
 
 Composition keeps one run, trace, pause state, cancellation state, and final presentation. Controllers remain the correct tool for independent or indefinitely reconciled child runs.
 
-Work is tracked in the [workflow composition plan](plans/2026-08-19-workflow-composition-plan.md).
+Work is tracked in the [workflow composition plan](archive/2026-08-19-workflow-composition-plan.md).
 
 ## Internal workspace and verification compositions
 
