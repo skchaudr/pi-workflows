@@ -22,6 +22,8 @@ import argparse, importlib.util, json, os, re, shutil, signal, subprocess, sys, 
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from itertools import dropwhile, takewhile
+from itertools import dropwhile, takewhile
 from pathlib import Path
 
 CONTEXT_CAP_BYTES = 32 * 1024  # fixed: every cheap run used it; the 2026-11-21 run that dropped it cost 8x per slice
@@ -609,10 +611,10 @@ def cmd_ledger(argv):
     path = Path(__file__).resolve().parent.parent / "references" / "runs.md"
     if not path.is_file():
         fail(f"ledger not found: {path}")
-    table = [
+    lines = dropwhile(lambda line: not line.startswith("|"), path.read_text(encoding="utf-8").splitlines())
+    table = [  # the run table is the first table in the file; later tables have their own columns
         [c.strip().replace("`", "").replace("**", "") for c in line.strip().strip("|").split("|")]
-        for line in path.read_text(encoding="utf-8").splitlines()
-        if line.startswith("|")
+        for line in takewhile(lambda line: line.startswith("|"), lines)
     ]
     table = [row for row in table if not all(set(c) <= set("-: ") for c in row)]
     if not table:

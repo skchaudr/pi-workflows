@@ -51,6 +51,21 @@ function run(args: string[]) {
 }
 
 describe("parallel-slices engine", () => {
+  it("prints the run table when the ledger holds other tables too", async () => {
+    const copy = path.join(dir, "scripts", "slices.py");
+    await fs.mkdir(path.dirname(copy));
+    await fs.mkdir(path.join(dir, "references"));
+    await fs.copyFile(engine, copy);
+    await fs.writeFile(
+      path.join(dir, "references", "runs.md"),
+      "# Ledger\n\n| Date | Batch | Lines |\n| --- | --- | --- |\n| 2026-11-17 | viewer | 4,220 |\n\n| Model | Largest |\n| --- | --- |\n| neon | 3,009 |\n",
+    );
+    const result = spawnSync("python3", [copy, "ledger"], { encoding: "utf8" });
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("4,220");
+    expect(result.stdout).not.toContain("3,009");
+  });
+
   it("refuses a context entry over the 32 KB cap", async () => {
     const result = run(["send", await tasksFile("r:big.ts"), ...flags, "--dry-run"]);
     expect(result.status).toBe(1);
@@ -281,9 +296,9 @@ describe("parallel-slices engine", () => {
   it("prints the ledger table aligned", () => {
     const result = run(["ledger"]);
     expect(result.status).toBe(0);
-    expect(result.stdout).toMatch(/Date \(PST\)\s+Repo · runner\s+Model\s+Requests/);
+    expect(result.stdout).toMatch(/Date \(PST\)\s+What it delivered\s+Model · route\s+Slices/);
     expect(result.stdout).toMatch(
-      /2026-11-21\s+grok-build-acpx · task-scripts\/piw-in-grok\.py\s+google\/gemini-4-neon/,
+      /2026-11-21\s+pi-workflows inside Grok\..*Gemini Neon · OpenRouter\s+6/,
     );
     expect(result.stdout).not.toContain("`");
   });

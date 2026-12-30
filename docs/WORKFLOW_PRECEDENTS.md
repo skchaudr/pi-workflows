@@ -38,7 +38,7 @@ On November 19–20 the same method produced the Grok ACPX UI, mode and repairs.
 
 ### The failure that changed the runner
 
-The [November 21 postmortem](../skills/parallel-slices/references/runs.md#what-went-wrong-on-2026-11-21) records how a copied runner lost the 32 KB per-file cap. A 216 KB file appeared in five prompts. Thinking consumed part of the output allowance. Three of six returns were truncated and the bill was $8.83 against $4.37 estimated. The ledger marks the batch unintegrated. **Keep one engine, excerpt the inputs, compare a similar run and pilot the riskiest interface.** Use the [current runner instructions](../skills/parallel-slices/SKILL.md#dispatch) for live commands.
+The [November 21 postmortem](../skills/parallel-slices/references/run-failures.md#2026-11-21) records how a copied runner lost the 32 KB per-file cap. A 216 KB file appeared in five prompts. Thinking consumed part of the output allowance. Three of six returns hit the output cap and the bill was $8.83 against $4.37 estimated. The code still shipped: 13,122 of 13,206 returned lines landed the same day in `grok-build@a4e03ca9` and pi-workflows. **Keep one engine, excerpt the inputs, compare a similar run and pilot the riskiest interface.** Use the [current runner instructions](../skills/parallel-slices/SKILL.md#dispatch) for live commands.
 
 ### Then change the transport
 
