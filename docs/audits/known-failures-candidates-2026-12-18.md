@@ -10,7 +10,7 @@ Generated 2026-12-18 from the working tree at `/Users/sab-mini/repos/pi-workflow
 - `skills/parallel-slices/SKILL.md` and `references/{runs,piw-lessons,session-findings,task-slices,acp-neon-runbook}.md`
 - `skills/parallel-slices/examples/{agent-turn-colour,claude-step-budget}/README.md`, `.../agy-hook-probe/README.md`
 - `.handoffs/005-*.md`, `.handoffs/006-*.md` (extra, because they record failed runs)
-- `docs/audits/piw-vision-ledger-2026-12-17.md` (replaced on 2026-12-30 by `open-doc-contradictions.md`), `piw-rule-audit-2026-12-18.md`, `piw-marking-97b2c0f.md`: rule and claim inventories. They record no failed run that is not already listed below.
+- `docs/audits/piw-vision-ledger-2026-12-17.md` (removed on 2026-12-30), `piw-rule-audit-2026-12-18.md`, `piw-marking-97b2c0f.md`: rule and claim inventories. They record no failed run that is not already listed below.
 - `README.md`: no failure notes found.
 - `git log --all` with the requested grep: 433 commits. Commit bodies read for commits about runs or workflow definitions. About 400 of the 433 are engine, viewer, state or client fixes with a one-line subject and no run-level description. They are not listed one by one. Their themes: viewer paging and replay (2026-07-29 to 2026-09-13), run-state and recovery fencing (2026-08-04 to 2026-09-11), progress updates (2026-08-16/17), built-in workflow migration (2026-08-13), human decision settlement (2026-08-19 to 2026-08-27), autoimplement and sanity-check bounds (2026-08-21 to 2026-09-18).
 - Not opened: any `codex-session-*.md` file.

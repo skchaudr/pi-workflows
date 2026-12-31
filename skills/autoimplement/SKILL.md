@@ -89,8 +89,6 @@ Omit `approval` for autonomous mode. It asks the `operator` audience and continu
 
 Do not manually duplicate stages already owned by the workflow. Autoimplement observes current evidence, then one central controller chooses the next declared branch. Expected branch success, failure, and timeout return to the controller. Cancellation stays terminal. Repeated routes with unchanged evidence and repeated controller failures are bounded. Autoimplement runs independent pi-reviewer commands, pending CI watches, and local verification commands from separate repositories in bounded batches. It keeps model turns, fixes, pushes, comment changes, merges, and releases ordered. One repository uses the same batch path with concurrency one.
 
-When this skill is loaded inside an active workflow step, do not start another workflow. Complete the current step contract with the available tools.
-
 Outside Pi, or when the workflow is unavailable, do the following in the order that makes sense. Choose the most efficient order for dependencies, and parallelize independent work.
 
 0. Find the clear existing plan in the user's input, conversation, or referenced canonical documents. Do not devise an initial plan. If no clear plan exists, stop as blocked. If the plan exists but its canonical documentation is missing or stale, use `autodoc` to record it before implementation.

@@ -305,11 +305,11 @@ Reviewer and CI commands record the executable, arguments, working directory, an
 
 A CI wait is bounded to five minutes. If CI remains pending, the workflow asks the model to run additional useful local tests. It does not spend another model turn waiting and checks CI again after the tests.
 
-Autoimplement prepares a ready PR by default. It merges only when its input explicitly sets `merge: true`. Monitor repair passes that permission only when `repair.merge` is explicitly true. Required CI still gates merge unless repository policy permits a documented unrelated failure.
+Autoimplement prepares a ready PR by default. It merges only when its input explicitly sets `merge: true`. Monitor passes that permission only when its action request sets `authority.merge` to true. Required CI still gates merge unless repository policy permits a documented unrelated failure.
 
 ## Monitor repair
 
-Monitor authorizes routine bounded repair by default. The repair path is:
+Monitor repairs only when its action request records authority status `authorized` with at least one allowed mutation. The repair path is:
 
 ```text
 check

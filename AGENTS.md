@@ -151,8 +151,6 @@ These are part of the product design, not optional presentation features:
   change. A refactor, alpha hard cut, or general architectural principle is not that approval.
 - Test the actual model handoff, correction, bounded recovery, and cancellation behavior. The presence
   of restart APIs or tests that merely assert no further turn occurs is not proof of preservation.
-- The general post-workflow turn and missing-submission reminders still require runtime restoration.
-  Do not mark that work complete based on documentation changes or narrower repair paths.
 
 ## Built-in workflow skill style
 
@@ -168,8 +166,6 @@ structure in every such `SKILL.md`:
    JSON.
 5. Tell the model to build the complete input before it starts. Do not rely on later turns to repair
    omitted fields.
-6. Keep the active-workflow guard: a skill loaded inside a workflow step completes that step and does
-   not start a nested workflow.
 
 For workflows that can mutate code or remote state, examples and field rules must include:
 
@@ -199,4 +195,4 @@ pi-workflows is in alpha. Until the repository explicitly leaves alpha:
 - If old local state is incompatible, fail with a clear reset instruction. Do not silently
   reinterpret or delete that state.
 
-For changes that affect what operators can see or do in Grok Build, read the workflow operator map at `~/repos/grok-build/docs/workflow-operator-map.md` on the Mini.
+For changes that affect what operators can see or do in Grok Build, read [the workflow operator map](workflow-operator-map.md).

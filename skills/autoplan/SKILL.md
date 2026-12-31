@@ -32,8 +32,6 @@ Replace the example values below with facts from the conversation, then make one
 }
 ```
 
-When this skill is loaded inside an active workflow step, do not start another workflow. Complete the current step contract.
-
 Outside Pi, or when the workflow is unavailable:
 
 1. Frame the problem, observable success criteria, scope, constraints, and interfaces under our control.

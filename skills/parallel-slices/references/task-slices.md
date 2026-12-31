@@ -11,7 +11,6 @@ The failure this replaces: on 2026-11-29 four scouts were sent at the whole prob
 ## Scout questions
 
 - One question per scout, answerable from the repository: "which pairs of these fields have the same colour within one shipped theme", not "how does theming work".
-- Name where to look (file, struct, function) when you know it.
 - Do not paste the operator's whole request. It pulls every scout toward the whole problem.
 - Do not tell the scout its citations will be checked or ask it to verify its own work; it spends calls re-reading. Check citations afterwards with a script.
 - Ask for a fixed answer shape with exact quoted lines and their line numbers, so a script can check each one against the checkout.

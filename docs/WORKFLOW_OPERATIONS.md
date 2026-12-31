@@ -1,6 +1,6 @@
 # Operating workflows
 
-The full operator and author rules that the `piw-run` and `piw-build` skills summarize. The skills load automatically; this page holds the detail.
+More detail behind the `piw-run` and `piw-build` skills, which load automatically.
 
 Use pi-workflows for durable multi-step work that needs explicit routing, retries, checkpoints, scheduled waits, or progress. Keep simple one-turn work outside a workflow.
 

@@ -46,8 +46,6 @@ Replace the example values below with facts from the conversation, then make one
 }
 ```
 
-When this skill is loaded inside an active workflow step, do not start another workflow. Complete the current step contract.
-
 Autodoc records an existing selected solution or clear plan. It does not choose, devise, improve, or revise the solution. If no clear plan exists in the input, conversation, or referenced canonical documents, stop as blocked and use `autoplan` separately.
 
 Outside Pi, or when the workflow is unavailable:

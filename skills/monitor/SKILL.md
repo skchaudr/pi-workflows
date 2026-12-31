@@ -39,7 +39,7 @@ Replace the example values with facts from the conversation:
 }
 ```
 
-Do not start a second Monitor for the same goal while one is active. When this skill is loaded inside a workflow step, complete that step. Do not start a nested workflow.
+Do not start a second Monitor for the same goal while one is active.
 
 ## Observation steps
 

@@ -731,7 +731,7 @@ Pair count: a DUPLICATE group of n rows counts n-1 pairs. A CONFLICT or TENSION 
 
 Count: 0.
 
-`git status --porcelain -uall` at 2026-12-18 shows one entry: untracked `docs/audits/piw-vision-ledger-2026-12-17.md` (not a rule source; replaced on 2026-12-30 by `open-doc-contradictions.md`). `git diff -- skills docs AGENTS.md` and `git diff --cached` are both empty. No working-tree edit to any source file exists.
+`git status --porcelain -uall` at 2026-12-18 shows one entry: untracked `docs/audits/piw-vision-ledger-2026-12-17.md` (not a rule source; removed on 2026-12-30). `git diff -- skills docs AGENTS.md` and `git diff --cached` are both empty. No working-tree edit to any source file exists.
 
 The 7-file edit named in the brief matches commit `ba47327` (2026-12-18 00:31, "docs: clarify workflow approval, recovery and process supervision"). It changed 7 files: `docs/WORKFLOW_ESSENTIALS.md`, `docs/WORKFLOW_OPERATIONS.md` and the 5 skills below. It is already committed, so HEAD contains it and the tables above include its rules. This is an unverified match by file count and date. The rules it added or reworded are listed next.
 
